@@ -98,12 +98,72 @@ export default function ProjectWorkspacePage() {
 
           if (active && latestVersions && latestVersions.length > 0) {
             const newest = latestVersions[0] as {
+              id: string;
               cad_ir: unknown;
               version_number: number;
+              bounding_box_mm: { x: number; y: number; z: number } | null;
+              estimated_volume_cm3: number | null;
+              estimated_mass_g: number | null;
             };
             if (newest.cad_ir) {
               setCadIr(newest.cad_ir as Parameters<typeof setCadIr>[0], false);
             }
+            // Restore saved version snapshots & latest validation report for Definition of Done #16
+            const restoredSnapshots = latestVersions
+              .filter((v: Record<string, unknown>) => Boolean(v.cad_ir))
+              .map((v: Record<string, unknown>) => ({
+                versionNumber: Number(v.version_number),
+                savedAt: String(v.created_at),
+                summary: String(v.summary || `Revision v${v.version_number}`),
+                cadIr: v.cad_ir as Parameters<typeof setCadIr>[0],
+                validationReport: null,
+              }));
+
+            const [valRes, filesRes] = await Promise.all([
+              backend
+                .from("validation_reports")
+                .select("*")
+                .eq("design_version_id", newest.id)
+                .order("created_at", { ascending: false })
+                .limit(1),
+              backend
+                .from("engineering_files")
+                .select("*")
+                .eq("design_version_id", newest.id)
+                .order("created_at", { ascending: false }),
+            ]);
+
+            const latestVal = valRes.data?.[0] as
+              | {
+                  overall_status: "passed" | "failed" | "warning" | "not_checked";
+                  manufacturing_process: "fdm" | "sla" | "cnc" | "injection_moulding";
+                  profile_code: string;
+                  engine_name: string;
+                  engine_version: string;
+                  summary: string;
+                  checks: unknown[];
+                }
+              | undefined;
+
+            useWorkspaceStore.setState({
+              versions: restoredSnapshots,
+              activeVersionNumber: newest.version_number,
+              boundingBoxMm: newest.bounding_box_mm ?? null,
+              estimatedVolumeCm3: newest.estimated_volume_cm3 ?? null,
+              estimatedMassG: newest.estimated_mass_g ?? null,
+              validationReport: latestVal
+                ? ({
+                    overall_status: latestVal.overall_status,
+                    manufacturing_process: latestVal.manufacturing_process,
+                    profile_code: latestVal.profile_code,
+                    engine_name: latestVal.engine_name,
+                    engine_version: latestVal.engine_version,
+                    summary: latestVal.summary,
+                    checks: latestVal.checks,
+                  } as NonNullable<ReturnType<typeof useWorkspaceStore.getState>["validationReport"]>)
+                : null,
+              files: (filesRes.data as ReturnType<typeof useWorkspaceStore.getState>["files"]) ?? [],
+            });
           }
         }
       } finally {
@@ -188,6 +248,36 @@ export default function ProjectWorkspacePage() {
             summary: state.validationReport.summary,
           });
         }
+
+        if (state.files.length > 0) {
+          const persistedFiles = state.files
+            .filter((f) => f.s3_bucket && f.s3_key)
+            .map((f) => ({
+              design_version_id: versionId,
+              format: f.format,
+              filename: f.filename,
+              s3_bucket: f.s3_bucket,
+              s3_key: f.s3_key,
+              content_type: f.content_type,
+              byte_size: f.byte_size,
+              sha256_checksum: f.sha256_checksum,
+              roundtrip_verified: f.roundtrip_verified,
+            }));
+          if (persistedFiles.length > 0) {
+            await backend.from("engineering_files").insert(persistedFiles);
+          }
+        }
+
+        await backend.from("audit_logs").insert({
+          action: "design_version.saved",
+          resource_type: "design_version",
+          resource_id: versionId,
+          metadata: {
+            project_id: project.id,
+            version_number: snap.versionNumber,
+            components: state.cadIr.components.length,
+          },
+        });
 
         setSavingNotice(`Saved v${snap.versionNumber} to Postgres`);
         setTimeout(() => setSavingNotice(null), 2500);

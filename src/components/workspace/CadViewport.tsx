@@ -15,7 +15,8 @@ import {
   Scissors,
   Sun,
 } from "lucide-react";
-import type { CadComponent, CadIrDocument } from "@/lib/cad-ir/schema";
+import type { CadComponent, CadIrDocument, CadOperation } from "@/lib/cad-ir/schema";
+import { formatDimension } from "@/lib/cad-ir/codegen";
 import {
   useWorkspaceStore,
   type CameraPreset,
@@ -23,11 +24,6 @@ import {
 
 const DEG2RAD = Math.PI / 180;
 const SELECTION_ORANGE = "#FF7139";
-
-/**
- * Computes approximate component center & bounding box in Three.js Y-up coordinates
- * (CAD IR is Z-up mm; mapped to Three.js Y-up meters/decimeters where 1 unit = 10 mm).
- */
 const MM_TO_SCENE = 0.01;
 
 function cadPosToThree(pos: [number, number, number]): [number, number, number] {
@@ -36,6 +32,57 @@ function cadPosToThree(pos: [number, number, number]): [number, number, number] 
 
 function cadRotToThree(rot: [number, number, number]): [number, number, number] {
   return [rot[0] * DEG2RAD, rot[2] * DEG2RAD, -rot[1] * DEG2RAD];
+}
+
+function materialPbrProps(materialCode: string) {
+  const isMetal = [
+    "al_6061_t6",
+    "ss_304",
+    "mild_steel_a36",
+    "brass_c360",
+    "copper_c110",
+  ].includes(materialCode);
+  const isAcrylic = materialCode === "acrylic_pmma";
+  const isRubber = materialCode === "tpu_95a";
+  const isWood = materialCode === "wood_birch_ply";
+
+  return {
+    metalness: isMetal ? 0.72 : 0.08,
+    roughness: isMetal ? 0.28 : isAcrylic ? 0.12 : isRubber ? 0.85 : isWood ? 0.75 : 0.52,
+    transparent: isAcrylic,
+    opacity: isAcrylic ? 0.68 : 1.0,
+  };
+}
+
+function buildExtrudedGeometry(
+  points2d: [number, number][],
+  heightMm: number
+): THREE.ExtrudeGeometry {
+  const shape = new THREE.Shape();
+  points2d.forEach(([x, y], idx) => {
+    const sx = x * MM_TO_SCENE;
+    const sy = y * MM_TO_SCENE;
+    if (idx === 0) shape.moveTo(sx, sy);
+    else shape.lineTo(sx, sy);
+  });
+  shape.closePath();
+  const geom = new THREE.ExtrudeGeometry(shape, {
+    depth: heightMm * MM_TO_SCENE,
+    bevelEnabled: false,
+  });
+  // Rotate from XY+Z into Three.js Y-up
+  geom.rotateX(-Math.PI / 2);
+  return geom;
+}
+
+function buildLatheGeometry(
+  points2d: [number, number][],
+  angleDeg: number
+): THREE.LatheGeometry {
+  const pts = points2d.map(
+    ([r, z]) => new THREE.Vector2(Math.max(0.0001, r * MM_TO_SCENE), z * MM_TO_SCENE)
+  );
+  return new THREE.LatheGeometry(pts, 40, 0, angleDeg * DEG2RAD);
 }
 
 function CameraRig({
@@ -71,10 +118,6 @@ function CameraRig({
   return null;
 }
 
-/**
- * Renders a real OpenCascade-generated GLB exported from the Python CAD worker,
- * with 1:1 component_key selection, Industrial Orange outlines, isolation, and sectioning.
- */
 function RealGlbAssembly({
   glbUrl,
   clippingPlanes,
@@ -140,11 +183,244 @@ function RealGlbAssembly({
   );
 }
 
-/**
- * Interactive Three.js parametric preview derived directly from the validated CadIrDocument
- * before the OpenCascade worker runs (explicitly badged in the HUD as CAD IR preview).
- */
-function CadIrComponentMesh({
+function RenderSingleOp({
+  op,
+  colorHex,
+  materialCode,
+  isSelected,
+  renderMode,
+  clippingPlanes,
+  onSelect,
+}: {
+  op: CadOperation;
+  colorHex: string;
+  materialCode: string;
+  isSelected: boolean;
+  renderMode: "solid" | "wireframe";
+  clippingPlanes: THREE.Plane[];
+  onSelect: () => void;
+}) {
+  const pbr = materialPbrProps(materialCode);
+
+  const customGeom = useMemo(() => {
+    if (op.op === "extrude_polygon") {
+      return buildExtrudedGeometry(op.points_2d_mm, op.height_mm);
+    }
+    if (op.op === "revolve_profile") {
+      return buildLatheGeometry(op.points_2d_mm, op.angle_deg);
+    }
+    return null;
+  }, [op]);
+
+  useEffect(() => {
+    return () => {
+      customGeom?.dispose();
+    };
+  }, [customGeom]);
+
+  if (op.op === "box" || op.op === "union_box" || op.op === "cut_box") {
+    const isCut = op.op === "cut_box";
+    const centered = op.op === "box" ? op.centered : true;
+    const yOffset = centered ? 0 : (op.height_mm * MM_TO_SCENE) / 2;
+    const rot = op.op === "box" ? ([0, 0, 0] as [number, number, number]) : cadRotToThree(op.rotation_deg);
+
+    return (
+      <mesh
+        position={[
+          op.offset_mm[0] * MM_TO_SCENE,
+          op.offset_mm[2] * MM_TO_SCENE + yOffset,
+          -op.offset_mm[1] * MM_TO_SCENE,
+        ]}
+        rotation={rot}
+        castShadow={!isCut}
+        receiveShadow={!isCut}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <boxGeometry
+          args={[
+            op.width_mm * MM_TO_SCENE,
+            op.height_mm * MM_TO_SCENE,
+            op.depth_mm * MM_TO_SCENE,
+          ]}
+        />
+        {isCut ? (
+          <meshBasicMaterial
+            color="#171A1F"
+            wireframe
+            transparent
+            opacity={isSelected ? 0.85 : 0.35}
+          />
+        ) : (
+          <meshStandardMaterial
+            color={colorHex}
+            metalness={pbr.metalness}
+            roughness={pbr.roughness}
+            transparent={pbr.transparent}
+            opacity={pbr.opacity}
+            wireframe={renderMode === "wireframe"}
+            clippingPlanes={clippingPlanes}
+            side={THREE.DoubleSide}
+          />
+        )}
+        {isSelected && !isCut && (
+          <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />
+        )}
+      </mesh>
+    );
+  }
+
+  if (op.op === "cylinder" || op.op === "union_cylinder" || op.op === "cut_cylinder") {
+    const isCut = op.op === "cut_cylinder";
+    const centered = op.op === "cylinder" ? op.centered : true;
+    const yOffset = centered || op.axis !== "Z" ? 0 : (op.height_mm * MM_TO_SCENE) / 2;
+    const axisRot: [number, number, number] =
+      op.axis === "X"
+        ? [0, 0, Math.PI / 2]
+        : op.axis === "Y"
+          ? [Math.PI / 2, 0, 0]
+          : [0, 0, 0];
+
+    return (
+      <mesh
+        position={[
+          op.offset_mm[0] * MM_TO_SCENE,
+          op.offset_mm[2] * MM_TO_SCENE + yOffset,
+          -op.offset_mm[1] * MM_TO_SCENE,
+        ]}
+        rotation={axisRot}
+        castShadow={!isCut}
+        receiveShadow={!isCut}
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <cylinderGeometry
+          args={[
+            op.radius_mm * MM_TO_SCENE,
+            op.radius_mm * MM_TO_SCENE,
+            op.height_mm * MM_TO_SCENE,
+            40,
+          ]}
+        />
+        {isCut ? (
+          <meshBasicMaterial
+            color="#171A1F"
+            wireframe
+            transparent
+            opacity={isSelected ? 0.85 : 0.35}
+          />
+        ) : (
+          <meshStandardMaterial
+            color={colorHex}
+            metalness={pbr.metalness}
+            roughness={pbr.roughness}
+            transparent={pbr.transparent}
+            opacity={pbr.opacity}
+            wireframe={renderMode === "wireframe"}
+            clippingPlanes={clippingPlanes}
+            side={THREE.DoubleSide}
+          />
+        )}
+        {isSelected && !isCut && (
+          <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />
+        )}
+      </mesh>
+    );
+  }
+
+  if (op.op === "cone") {
+    return (
+      <mesh
+        position={[
+          op.offset_mm[0] * MM_TO_SCENE,
+          op.offset_mm[2] * MM_TO_SCENE + (op.height_mm * MM_TO_SCENE) / 2,
+          -op.offset_mm[1] * MM_TO_SCENE,
+        ]}
+        castShadow
+        receiveShadow
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <cylinderGeometry
+          args={[
+            op.top_radius_mm * MM_TO_SCENE,
+            op.bottom_radius_mm * MM_TO_SCENE,
+            op.height_mm * MM_TO_SCENE,
+            40,
+          ]}
+        />
+        <meshStandardMaterial
+          color={colorHex}
+          metalness={pbr.metalness}
+          roughness={pbr.roughness}
+          wireframe={renderMode === "wireframe"}
+          clippingPlanes={clippingPlanes}
+          side={THREE.DoubleSide}
+        />
+        {isSelected && <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />}
+      </mesh>
+    );
+  }
+
+  if (op.op === "sphere") {
+    return (
+      <mesh
+        position={cadPosToThree(op.offset_mm)}
+        castShadow
+        receiveShadow
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <sphereGeometry args={[op.radius_mm * MM_TO_SCENE, 32, 24]} />
+        <meshStandardMaterial
+          color={colorHex}
+          metalness={pbr.metalness}
+          roughness={pbr.roughness}
+          wireframe={renderMode === "wireframe"}
+          clippingPlanes={clippingPlanes}
+        />
+        {isSelected && <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />}
+      </mesh>
+    );
+  }
+
+  if ((op.op === "extrude_polygon" || op.op === "revolve_profile") && customGeom) {
+    return (
+      <mesh
+        geometry={customGeom}
+        position={cadPosToThree(op.offset_mm)}
+        castShadow
+        receiveShadow
+        onClick={(e) => {
+          e.stopPropagation();
+          onSelect();
+        }}
+      >
+        <meshStandardMaterial
+          color={colorHex}
+          metalness={pbr.metalness}
+          roughness={pbr.roughness}
+          wireframe={renderMode === "wireframe"}
+          clippingPlanes={clippingPlanes}
+          side={THREE.DoubleSide}
+        />
+        {isSelected && <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />}
+      </mesh>
+    );
+  }
+
+  return null;
+}
+
+function CadIrComponentGroup({
   component,
   clippingPlanes,
 }: {
@@ -158,126 +434,25 @@ function CadIrComponentMesh({
 
   const isSelected = selectedKey === component.component_key;
   const isHidden = isolatedKey !== null && isolatedKey !== component.component_key;
-
-  const primOp = component.operations[0];
-  const isMetal = ["al_6061_t6", "ss_304", "mild_steel_a36", "brass_c360", "copper_c110"].includes(
-    component.material_code
-  );
-
-  const shapeNode = useMemo(() => {
-    if (!primOp) return null;
-    if (primOp.op === "box") {
-      const yOffset = primOp.centered ? 0 : (primOp.height_mm * MM_TO_SCENE) / 2;
-      return {
-        offset: [
-          primOp.offset_mm[0] * MM_TO_SCENE,
-          primOp.offset_mm[2] * MM_TO_SCENE + yOffset,
-          -primOp.offset_mm[1] * MM_TO_SCENE,
-        ] as [number, number, number],
-        geometry: (
-          <boxGeometry
-            args={[
-              primOp.width_mm * MM_TO_SCENE,
-              primOp.height_mm * MM_TO_SCENE,
-              primOp.depth_mm * MM_TO_SCENE,
-            ]}
-          />
-        ),
-        rot: [0, 0, 0] as [number, number, number],
-      };
-    }
-    if (primOp.op === "cylinder") {
-      const yOffset = primOp.centered ? 0 : (primOp.height_mm * MM_TO_SCENE) / 2;
-      const axisRot: [number, number, number] =
-        primOp.axis === "X"
-          ? [0, 0, Math.PI / 2]
-          : primOp.axis === "Y"
-            ? [Math.PI / 2, 0, 0]
-            : [0, 0, 0];
-      return {
-        offset: [
-          primOp.offset_mm[0] * MM_TO_SCENE,
-          primOp.offset_mm[2] * MM_TO_SCENE + (primOp.axis === "Z" ? yOffset : 0),
-          -primOp.offset_mm[1] * MM_TO_SCENE,
-        ] as [number, number, number],
-        geometry: (
-          <cylinderGeometry
-            args={[
-              primOp.radius_mm * MM_TO_SCENE,
-              primOp.radius_mm * MM_TO_SCENE,
-              primOp.height_mm * MM_TO_SCENE,
-              40,
-            ]}
-          />
-        ),
-        rot: axisRot,
-      };
-    }
-    if (primOp.op === "cone") {
-      return {
-        offset: [
-          primOp.offset_mm[0] * MM_TO_SCENE,
-          primOp.offset_mm[2] * MM_TO_SCENE + (primOp.height_mm * MM_TO_SCENE) / 2,
-          -primOp.offset_mm[1] * MM_TO_SCENE,
-        ] as [number, number, number],
-        geometry: (
-          <cylinderGeometry
-            args={[
-              primOp.top_radius_mm * MM_TO_SCENE,
-              primOp.bottom_radius_mm * MM_TO_SCENE,
-              primOp.height_mm * MM_TO_SCENE,
-              40,
-            ]}
-          />
-        ),
-        rot: [0, 0, 0] as [number, number, number],
-      };
-    }
-    if (primOp.op === "sphere") {
-      return {
-        offset: cadPosToThree(primOp.offset_mm),
-        geometry: <sphereGeometry args={[primOp.radius_mm * MM_TO_SCENE, 32, 24]} />,
-        rot: [0, 0, 0] as [number, number, number],
-      };
-    }
-    // Extruded polygon / revolve fallback visual proxy in CAD IR preview
-    return {
-      offset: [0, 0.25, 0] as [number, number, number],
-      geometry: <boxGeometry args={[0.5, 0.5, 0.5]} />,
-      rot: [0, 0, 0] as [number, number, number],
-    };
-  }, [primOp]);
-
-  if (isHidden || !shapeNode) return null;
+  if (isHidden) return null;
 
   return (
     <group
       position={cadPosToThree(component.transform.position_mm)}
       rotation={cadRotToThree(component.transform.rotation_deg)}
     >
-      <mesh
-        position={shapeNode.offset}
-        rotation={shapeNode.rot}
-        castShadow
-        receiveShadow
-        onClick={(e) => {
-          e.stopPropagation();
-          selectComponent(component.component_key);
-        }}
-      >
-        {shapeNode.geometry}
-        <meshStandardMaterial
-          color={component.color_hex}
-          metalness={isMetal ? 0.65 : 0.14}
-          roughness={isMetal ? 0.32 : 0.58}
-          wireframe={renderMode === "wireframe"}
+      {component.operations.map((op, idx) => (
+        <RenderSingleOp
+          key={`${component.component_key}-op-${idx}`}
+          op={op}
+          colorHex={component.color_hex}
+          materialCode={component.material_code}
+          isSelected={isSelected}
+          renderMode={renderMode}
           clippingPlanes={clippingPlanes}
-          side={THREE.DoubleSide}
+          onSelect={() => selectComponent(component.component_key)}
         />
-        {isSelected && (
-          <Edges threshold={15} color={SELECTION_ORANGE} scale={1.005} />
-        )}
-      </mesh>
+      ))}
     </group>
   );
 }
@@ -295,21 +470,22 @@ function DimensionOverlay({
   const builtComponents = useWorkspaceStore((s) => s.builtComponents);
   if (!showDimensions || !doc) return null;
 
+  const units = doc.display_units;
   const selectedBuilt = selectedComponentKey
     ? builtComponents.find((c) => c.stable_component_key === selectedComponentKey)
     : null;
 
   const dims = selectedBuilt?.dimensions_mm ?? boundingBoxMm;
-  const label = selectedBuilt
-    ? `${selectedBuilt.name}: ${dims?.x.toFixed(1)} × ${dims?.y.toFixed(1)} × ${dims?.z.toFixed(1)} mm`
+  const label = selectedBuilt && dims
+    ? `${selectedBuilt.name}: ${formatDimension(dims.x, units)} × ${formatDimension(dims.y, units)} × ${formatDimension(dims.z, units)}`
     : dims
-      ? `ASSEMBLY: ${dims.x.toFixed(1)} × ${dims.y.toFixed(1)} × ${dims.z.toFixed(1)} mm`
-      : `${doc.product_name} · ${doc.components.length} component(s) · units: ${doc.display_units}`;
+      ? `ASSEMBLY: ${formatDimension(dims.x, units)} × ${formatDimension(dims.y, units)} × ${formatDimension(dims.z, units)}`
+      : `${doc.product_name} · ${doc.components.length} component(s) · ${units}`;
 
   return (
     <Html position={[0, 2.25, 0]} center distanceFactor={6}>
       <div
-        className="pointer-events-none whitespace-nowrap px-2 py-1 text-[11px] font-mono border border-[#FF7139]"
+        className="pointer-events-none whitespace-nowrap px-2.5 py-1 text-[11px] font-mono border border-[#FF7139]"
         style={{ backgroundColor: "#171A1F", color: "#FF7139" }}
       >
         {label}
@@ -509,7 +685,7 @@ export function CadViewport() {
         </div>
       </div>
 
-      {/* Section Cut Slider (only when active) */}
+      {/* Section Cut Slider */}
       {sectionEnabled && (
         <div
           className="px-3 py-1.5 border-b flex items-center gap-3 text-xs font-tech z-10"
@@ -543,7 +719,10 @@ export function CadViewport() {
               color: isDark ? "#D8D9D5" : "#292E36",
             }}
           >
-            <div className="border border-[#292E36] px-6 py-5 max-w-md space-y-2" style={{ backgroundColor: isDark ? "#20242B" : "#FFFFFF" }}>
+            <div
+              className="border border-[#292E36] px-6 py-5 max-w-md space-y-2"
+              style={{ backgroundColor: isDark ? "#20242B" : "#FFFFFF" }}
+            >
               <div className="font-tech text-xs text-[#FF7139] font-semibold">
                 ENGINEERING VIEWPORT READY
               </div>
@@ -591,7 +770,7 @@ export function CadViewport() {
                 cadIr && (
                   <group>
                     {cadIr.components.map((comp) => (
-                      <CadIrComponentMesh
+                      <CadIrComponentGroup
                         key={comp.component_key}
                         component={comp}
                         clippingPlanes={clippingPlanes}
@@ -610,7 +789,6 @@ export function CadViewport() {
           </Canvas>
         )}
 
-        {/* Bottom Left Selection Readout */}
         {selectedKey && (
           <div
             className="absolute bottom-3 left-3 px-2.5 py-1.5 border border-[#FF7139] text-xs font-tech pointer-events-none"

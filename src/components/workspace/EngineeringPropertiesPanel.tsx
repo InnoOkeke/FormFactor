@@ -3,7 +3,9 @@
 import React, { useState } from "react";
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
+  Code2,
   Copy,
   Download,
   Eye,
@@ -13,6 +15,7 @@ import {
   Trash2,
   XCircle,
 } from "lucide-react";
+import { compileCadIrToCadQueryPy } from "@/lib/cad-ir/codegen";
 import { MATERIAL_CATALOG } from "@/lib/materials-catalog";
 import type { CadComponent } from "@/lib/cad-ir/schema";
 import {
@@ -20,7 +23,7 @@ import {
   type GeneratedFileArtifact,
 } from "@/store/workspace-store";
 
-type RightTab = "inspect" | "validate" | "exports";
+type RightTab = "inspect" | "validate" | "exports" | "source";
 
 interface EngineeringPropertiesPanelProps {
   onRunCadBuild: (overrideIr?: unknown) => Promise<void>;
@@ -50,6 +53,7 @@ export function EngineeringPropertiesPanel({
 }: EngineeringPropertiesPanelProps) {
   const [tab, setTab] = useState<RightTab>("inspect");
   const [downloadError, setDownloadError] = useState<string | null>(null);
+  const [copiedSource, setCopiedSource] = useState(false);
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const selectedKey = useWorkspaceStore((s) => s.selectedComponentKey);
@@ -123,42 +127,54 @@ export function EngineeringPropertiesPanel({
   return (
     <aside className="h-full flex flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] overflow-hidden">
       {/* Tab Bar */}
-      <div className="grid grid-cols-3 border-b border-[var(--border-subtle)] text-[11px] font-tech">
+      <div className="grid grid-cols-4 border-b border-[var(--border-subtle)] text-[10px] font-tech">
         <button
           type="button"
           onClick={() => setTab("inspect")}
-          className={`py-2.5 flex items-center justify-center gap-1.5 font-semibold cursor-pointer ${
+          className={`py-2.5 flex items-center justify-center gap-1 font-semibold cursor-pointer ${
             tab === "inspect"
               ? "bg-[var(--bg-canvas)] text-[var(--text-primary)] border-b-2 border-b-[#FF7139]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Layers className="w-3.5 h-3.5" />
+          <Layers className="w-3 h-3" />
           <span>PARTS</span>
         </button>
         <button
           type="button"
           onClick={() => setTab("validate")}
-          className={`py-2.5 flex items-center justify-center gap-1.5 font-semibold border-l border-[var(--border-subtle)] cursor-pointer ${
+          className={`py-2.5 flex items-center justify-center gap-1 font-semibold border-l border-[var(--border-subtle)] cursor-pointer ${
             tab === "validate"
               ? "bg-[var(--bg-canvas)] text-[var(--text-primary)] border-b-2 border-b-[#FF7139]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <ShieldCheck className="w-3.5 h-3.5" />
-          <span>VALIDATE</span>
+          <ShieldCheck className="w-3 h-3" />
+          <span>DFM</span>
         </button>
         <button
           type="button"
           onClick={() => setTab("exports")}
-          className={`py-2.5 flex items-center justify-center gap-1.5 font-semibold border-l border-[var(--border-subtle)] cursor-pointer ${
+          className={`py-2.5 flex items-center justify-center gap-1 font-semibold border-l border-[var(--border-subtle)] cursor-pointer ${
             tab === "exports"
               ? "bg-[var(--bg-canvas)] text-[var(--text-primary)] border-b-2 border-b-[#FF7139]"
               : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
           }`}
         >
-          <Download className="w-3.5 h-3.5" />
+          <Download className="w-3 h-3" />
           <span>EXPORT</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setTab("source")}
+          className={`py-2.5 flex items-center justify-center gap-1 font-semibold border-l border-[var(--border-subtle)] cursor-pointer ${
+            tab === "source"
+              ? "bg-[var(--bg-canvas)] text-[var(--text-primary)] border-b-2 border-b-[#FF7139]"
+              : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <Code2 className="w-3 h-3" />
+          <span>.PY</span>
         </button>
       </div>
 
@@ -697,6 +713,70 @@ export function EngineeringPropertiesPanel({
                 ))
               )}
             </div>
+          </div>
+        )}
+
+        {/* ============================================================== */}
+        {/* TAB 4: LIVE PARAMETRIC CADQUERY PYTHON SOURCE                   */}
+        {/* ============================================================== */}
+        {tab === "source" && (
+          <div className="space-y-3">
+            {!cadIr ? (
+              <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs text-[var(--text-muted)]">
+                Generate a CAD IR plan to inspect and download the live editable CadQuery Python (.py) source.
+              </div>
+            ) : (
+              <>
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-tech text-[#FF7139] font-semibold">
+                    CADQUERY SOURCE // IR v{cadIr.schema_version}
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        navigator.clipboard?.writeText(compileCadIrToCadQueryPy(cadIr));
+                        setCopiedSource(true);
+                        setTimeout(() => setCopiedSource(false), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-tech border border-[var(--border-subtle)] bg-[var(--bg-canvas)] hover:border-[#FF7139] cursor-pointer"
+                    >
+                      {copiedSource ? (
+                        <Check className="w-3 h-3 text-[#267A61]" />
+                      ) : (
+                        <Copy className="w-3 h-3" />
+                      )}
+                      <span>{copiedSource ? "COPIED" : "COPY"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const py = compileCadIrToCadQueryPy(cadIr);
+                        const slug =
+                          cadIr.product_name
+                            .toLowerCase()
+                            .replace(/[^a-z0-9]+/g, "_")
+                            .replace(/^_|_$/g, "") || "formfactor_model";
+                        const blob = new Blob([py], { type: "text/x-python" });
+                        const url = URL.createObjectURL(blob);
+                        const a = document.createElement("a");
+                        a.href = url;
+                        a.download = `${slug}.py`;
+                        a.click();
+                        URL.revokeObjectURL(url);
+                      }}
+                      className="inline-flex items-center gap-1 px-2 py-1 text-[10px] font-tech font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] cursor-pointer"
+                    >
+                      <Download className="w-3 h-3" />
+                      <span>.PY</span>
+                    </button>
+                  </div>
+                </div>
+                <pre className="p-3 border border-[var(--border-subtle)] bg-[#171A1F] text-[#F5F4F0] text-[11px] font-tech overflow-x-auto leading-relaxed max-h-[520px] overflow-y-auto">
+                  {compileCadIrToCadQueryPy(cadIr)}
+                </pre>
+              </>
+            )}
           </div>
         )}
       </div>
