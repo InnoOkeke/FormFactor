@@ -1,0 +1,150 @@
+/* ==========================================================================
+   FORMFACTOR — DESIGN SYSTEM TOKENS
+   Strict solid-colour industrial engineering system.
+   Rule: NO gradients, NO glassmorphism, NO decorative blur.
+   ========================================================================== */
+
+:root {
+  /* Raw Palette (Immutable Brand Primitives) */
+  --ff-graphite: #171A1F;
+  --ff-warm-white: #F5F4F0;
+  --ff-orange: #FF7139;
+  --ff-orange-hover: #E85E27;
+  --ff-orange-active: #D14F1C;
+  --ff-slate: #292E36;
+  --ff-slate-elevated: #20242B;
+  --ff-slate-hover: #323842;
+  --ff-steel: #D8D9D5;
+  --ff-steel-muted: #A9ACA6;
+  --ff-paper: #FFFFFF;
+  --ff-paper-subtle: #ECEBE6;
+
+  /* Status Primitives */
+  --ff-verified: #267A61;
+  --ff-verified-soft-light: #E3F1EC;
+  --ff-verified-soft-dark: #1A332C;
+  --ff-error: #D94B45;
+  --ff-error-soft-light: #F9E5E4;
+  --ff-error-soft-dark: #361F20;
+  --ff-warning: #C97A16;
+  --ff-warning-soft-light: #F8EFE1;
+  --ff-warning-soft-dark: #342818;
+
+  /* Typography */
+  --ff-font-display: var(--font-manrope), 'Manrope', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ff-font-sans: var(--font-inter), 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  --ff-font-mono: var(--font-ibm-plex-mono), 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Industrial Radii (Sharp & Controlled — No Bubbly Cards) */
+  --ff-radius-none: 0px;
+  --ff-radius-xs: 2px;
+  --ff-radius-sm: 4px;
+  --ff-radius-md: 6px;
+
+  /* Restrained Motion */
+  --ff-duration-fast: 120ms;
+  --ff-duration-base: 180ms;
+  --ff-ease-standard: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Focus Ring */
+  --ff-focus-ring: 0 0 0 2px #FF7139;
+
+  /* ------------------------------------------------------------------------
+     SEMANTIC TOKENS — LIGHT THEME (Default)
+     Warm white canvas, graphite ink, crisp steel borders, industrial orange
+     ------------------------------------------------------------------------ */
+  --bg-canvas: var(--ff-warm-white);
+  --bg-surface: var(--ff-paper);
+  --bg-surface-subtle: var(--ff-paper-subtle);
+  --bg-surface-hover: #E5E4DE;
+  --bg-inverse: var(--ff-graphite);
+
+  --border-subtle: var(--ff-steel);
+  --border-strong: #B8BAB4;
+  --border-focus: var(--ff-orange);
+
+  --text-primary: var(--ff-graphite);
+  --text-secondary: var(--ff-slate);
+  --text-muted: #565C66;
+  --text-disabled: #8D929A;
+  --text-on-accent: var(--ff-graphite);
+  --text-on-dark: var(--ff-warm-white);
+
+  --accent-primary: var(--ff-orange);
+  --accent-primary-hover: var(--ff-orange-hover);
+  --accent-primary-active: var(--ff-orange-active);
+
+  --status-passed-fg: var(--ff-verified);
+  --status-passed-bg: var(--ff-verified-soft-light);
+  --status-failed-fg: var(--ff-error);
+  --status-failed-bg: var(--ff-error-soft-light);
+  --status-warning-fg: var(--ff-warning);
+  --status-warning-bg: var(--ff-warning-soft-light);
+  --status-neutral-fg: #565C66;
+  --status-neutral-bg: var(--ff-paper-subtle);
+}
+
+/* ==========================================================================
+   SEMANTIC TOKENS — DARK THEME
+   Graphite canvas, slate panels, warm-white ink, industrial orange accents
+   ========================================================================== */
+[data-theme="dark"],
+.dark {
+  --bg-canvas: var(--ff-graphite);
+  --bg-surface: var(--ff-slate-elevated);
+  --bg-surface-subtle: var(--ff-slate);
+  --bg-surface-hover: var(--ff-slate-hover);
+  --bg-inverse: var(--ff-warm-white);
+
+  --border-subtle: var(--ff-slate);
+  --border-strong: #3E4550;
+  --border-focus: var(--ff-orange);
+
+  --text-primary: var(--ff-warm-white);
+  --text-secondary: var(--ff-steel);
+  --text-muted: #9BA1AA;
+  --text-disabled: #656C76;
+  --text-on-accent: var(--ff-graphite);
+  --text-on-dark: var(--ff-warm-white);
+
+  --accent-primary: var(--ff-orange);
+  --accent-primary-hover: var(--ff-orange-hover);
+  --accent-primary-active: var(--ff-orange-active);
+
+  --status-passed-fg: #39A886;
+  --status-passed-bg: var(--ff-verified-soft-dark);
+  --status-failed-fg: #EB6762;
+  --status-failed-bg: var(--ff-error-soft-dark);
+  --status-warning-fg: #E59A38;
+  --status-warning-bg: var(--ff-warning-soft-dark);
+  --status-neutral-fg: #9BA1AA;
+  --status-neutral-bg: var(--ff-slate);
+}
+
+/* ==========================================================================
+   INDEPENDENT 3D ENGINEERING VIEWPORT THEME
+   Defaults to dark mode independently of the surrounding application theme.
+   ========================================================================== */
+[data-viewport-theme="dark"] {
+  --vp-bg: #171A1F;
+  --vp-grid-major: #2F353F;
+  --vp-grid-minor: #22272F;
+  --vp-hud-bg: #20242B;
+  --vp-hud-border: #292E36;
+  --vp-hud-text: #F5F4F0;
+  --vp-hud-muted: #9BA1AA;
+  --vp-selection: #FF7139;
+  --vp-dimension-line: #FF7139;
+}
+
+[data-viewport-theme="light"] {
+  --vp-bg: #F5F4F0;
+  --vp-grid-major: #C8CAC4;
+  --vp-grid-minor: #E2E3DE;
+  --vp-hud-bg: #FFFFFF;
+  --vp-hud-border: #D8D9D5;
+  --vp-hud-text: #171A1F;
+  --vp-hud-muted: #565C66;
+  --vp-selection: #FF7139;
+  --vp-dimension-line: #FF7139;
+}

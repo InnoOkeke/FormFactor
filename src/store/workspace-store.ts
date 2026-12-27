@@ -1,0 +1,446 @@
+"use client";
+
+import { create } from "zustand";
+import type {
+  CadComponent,
+  CadIrDocument,
+  ProductInterpretation,
+  ValidationReportPayload,
+} from "@/lib/cad-ir/schema";
+import type { CadJobStatus } from "@/lib/database.types";
+
+export type CameraPreset = "iso" | "front" | "side" | "top" | "fit";
+export type ViewportRenderMode = "solid" | "wireframe";
+export type ViewportTheme = "dark" | "light";
+
+export interface ChatMessage {
+  id: string;
+  role: "user" | "assistant" | "system";
+  content: string;
+  modelId?: string | null;
+  timestamp: string;
+}
+
+export interface GeneratedFileArtifact {
+  format: string;
+  filename: string;
+  s3_bucket: string | null;
+  s3_key: string | null;
+  content_type: string;
+  byte_size: number;
+  sha256_checksum: string;
+  roundtrip_verified: boolean;
+  base64_data?: string;
+}
+
+export interface BuiltComponentMetrics {
+  stable_component_key: string;
+  name: string;
+  material_code: string;
+  color_hex: string;
+  dimensions_mm: { x: number; y: number; z: number };
+  volume_cm3: number;
+  mass_g: number;
+  warnings: string[];
+}
+
+export interface SavedVersionSnapshot {
+  versionNumber: number;
+  savedAt: string;
+  summary: string;
+  cadIr: CadIrDocument;
+  validationReport: ValidationReportPayload | null;
+}
+
+interface WorkspaceState {
+  // Core Engineering State
+  cadIr: CadIrDocument | null;
+  undoStack: CadIrDocument[];
+  redoStack: CadIrDocument[];
+  interpretation: ProductInterpretation | null;
+  approvedAssumptions: Record<string, string>;
+  clarificationAnswers: Record<string, string>;
+  referenceImageAnalysis: string | null;
+
+  // Real CAD Build & Validation Outputs
+  jobStatus: CadJobStatus | "idle";
+  jobError: string | null;
+  glbDataUrl: string | null;
+  stepRoundtripVerified: boolean;
+  boundingBoxMm: { x: number; y: number; z: number } | null;
+  estimatedVolumeCm3: number | null;
+  estimatedMassG: number | null;
+  builtComponents: BuiltComponentMetrics[];
+  validationReport: ValidationReportPayload | null;
+  files: GeneratedFileArtifact[];
+  correctionHistory: Array<{ attempt: number; reason: string; modelId: string }>;
+
+  // Conversation & Versions
+  messages: ChatMessage[];
+  versions: SavedVersionSnapshot[];
+  activeVersionNumber: number;
+
+  // Viewport Controls (Viewport defaults to dark mode independently of app theme)
+  viewportTheme: ViewportTheme;
+  renderMode: ViewportRenderMode;
+  cameraPreset: CameraPreset;
+  cameraNonce: number;
+  selectedComponentKey: string | null;
+  isolatedComponentKey: string | null;
+  showDimensions: boolean;
+  sectionEnabled: boolean;
+  sectionHeightRatio: number;
+
+  // Actions
+  setInterpretation: (
+    interpretation: ProductInterpretation | null,
+    imageAnalysis?: string | null
+  ) => void;
+  setApprovedAssumption: (id: string, value: string | null) => void;
+  setClarificationAnswer: (id: string, answer: string) => void;
+  addMessage: (msg: Omit<ChatMessage, "id" | "timestamp">) => void;
+
+  setCadIr: (doc: CadIrDocument, pushUndo?: boolean) => void;
+  undo: () => void;
+  redo: () => void;
+
+  setJobStatus: (status: CadJobStatus | "idle", error?: string | null) => void;
+  setBuildOutput: (output: {
+    cadIr: CadIrDocument;
+    boundingBoxMm: { x: number; y: number; z: number } | null;
+    estimatedVolumeCm3: number | null;
+    estimatedMassG: number | null;
+    stepRoundtripVerified: boolean;
+    builtComponents: BuiltComponentMetrics[];
+    validationReport: ValidationReportPayload | null;
+    files: GeneratedFileArtifact[];
+    correctionHistory?: Array<{ attempt: number; reason: string; modelId: string }>;
+  }) => void;
+
+  // Component-level editing
+  selectComponent: (key: string | null) => void;
+  toggleIsolateComponent: (key: string | null) => void;
+  renameComponent: (key: string, nextName: string) => void;
+  updateComponentMaterial: (key: string, materialCode: CadComponent["material_code"]) => void;
+  updateComponentTransform: (
+    key: string,
+    axisIndex: 0 | 1 | 2,
+    field: "position_mm" | "rotation_deg",
+    value: number
+  ) => void;
+  updateComponentOpNumber: (
+    key: string,
+    opIndex: number,
+    propName: string,
+    value: number
+  ) => void;
+  duplicateComponent: (key: string) => void;
+  deleteComponent: (key: string) => void;
+
+  // Viewport controls
+  setViewportTheme: (theme: ViewportTheme) => void;
+  setRenderMode: (mode: ViewportRenderMode) => void;
+  triggerCameraPreset: (preset: CameraPreset) => void;
+  toggleDimensions: () => void;
+  setSectionEnabled: (enabled: boolean) => void;
+  setSectionHeightRatio: (ratio: number) => void;
+
+  // Versioning
+  saveVersionSnapshot: (summary?: string) => SavedVersionSnapshot | null;
+  restoreVersionSnapshot: (versionNumber: number) => void;
+  resetWorkspace: () => void;
+}
+
+function cloneIr(doc: CadIrDocument): CadIrDocument {
+  return JSON.parse(JSON.stringify(doc)) as CadIrDocument;
+}
+
+export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
+  cadIr: null,
+  undoStack: [],
+  redoStack: [],
+  interpretation: null,
+  approvedAssumptions: {},
+  clarificationAnswers: {},
+  referenceImageAnalysis: null,
+
+  jobStatus: "idle",
+  jobError: null,
+  glbDataUrl: null,
+  stepRoundtripVerified: false,
+  boundingBoxMm: null,
+  estimatedVolumeCm3: null,
+  estimatedMassG: null,
+  builtComponents: [],
+  validationReport: null,
+  files: [],
+  correctionHistory: [],
+
+  messages: [],
+  versions: [],
+  activeVersionNumber: 1,
+
+  viewportTheme: "dark",
+  renderMode: "solid",
+  cameraPreset: "iso",
+  cameraNonce: 0,
+  selectedComponentKey: null,
+  isolatedComponentKey: null,
+  showDimensions: true,
+  sectionEnabled: false,
+  sectionHeightRatio: 0.5,
+
+  setInterpretation: (interpretation, imageAnalysis) =>
+    set((state) => ({
+      interpretation,
+      referenceImageAnalysis:
+        imageAnalysis !== undefined ? imageAnalysis : state.referenceImageAnalysis,
+    })),
+
+  setApprovedAssumption: (id, value) =>
+    set((state) => {
+      const next = { ...state.approvedAssumptions };
+      if (value === null) {
+        delete next[id];
+      } else {
+        next[id] = value;
+      }
+      return { approvedAssumptions: next };
+    }),
+
+  setClarificationAnswer: (id, answer) =>
+    set((state) => ({
+      clarificationAnswers: { ...state.clarificationAnswers, [id]: answer },
+    })),
+
+  addMessage: (msg) =>
+    set((state) => ({
+      messages: [
+        ...state.messages,
+        {
+          ...msg,
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          timestamp: new Date().toISOString(),
+        },
+      ],
+    })),
+
+  setCadIr: (doc, pushUndo = true) =>
+    set((state) => ({
+      undoStack:
+        pushUndo && state.cadIr
+          ? [...state.undoStack.slice(-24), cloneIr(state.cadIr)]
+          : state.undoStack,
+      redoStack: pushUndo ? [] : state.redoStack,
+      cadIr: cloneIr(doc),
+      // Invalidate previous B-Rep build badge when IR mutates locally
+      glbDataUrl: null,
+      stepRoundtripVerified: false,
+    })),
+
+  undo: () =>
+    set((state) => {
+      if (state.undoStack.length === 0 || !state.cadIr) return state;
+      const previous = state.undoStack[state.undoStack.length - 1];
+      return {
+        cadIr: previous,
+        undoStack: state.undoStack.slice(0, -1),
+        redoStack: [...state.redoStack, cloneIr(state.cadIr)],
+        glbDataUrl: null,
+        stepRoundtripVerified: false,
+      };
+    }),
+
+  redo: () =>
+    set((state) => {
+      if (state.redoStack.length === 0) return state;
+      const next = state.redoStack[state.redoStack.length - 1];
+      return {
+        cadIr: next,
+        undoStack: state.cadIr
+          ? [...state.undoStack, cloneIr(state.cadIr)]
+          : state.undoStack,
+        redoStack: state.redoStack.slice(0, -1),
+        glbDataUrl: null,
+        stepRoundtripVerified: false,
+      };
+    }),
+
+  setJobStatus: (jobStatus, error = null) =>
+    set({ jobStatus, jobError: error }),
+
+  setBuildOutput: (output) => {
+    const glbFile = output.files.find((f) => f.format === "glb");
+    const glbDataUrl = glbFile?.base64_data
+      ? `data:model/gltf-binary;base64,${glbFile.base64_data}`
+      : null;
+
+    set((state) => ({
+      cadIr: cloneIr(output.cadIr),
+      boundingBoxMm: output.boundingBoxMm,
+      estimatedVolumeCm3: output.estimatedVolumeCm3,
+      estimatedMassG: output.estimatedMassG,
+      stepRoundtripVerified: output.stepRoundtripVerified,
+      builtComponents: output.builtComponents,
+      validationReport: output.validationReport,
+      files: output.files,
+      glbDataUrl,
+      correctionHistory: output.correctionHistory ?? state.correctionHistory,
+      jobStatus: "completed",
+      jobError: null,
+    }));
+  },
+
+  selectComponent: (key) => set({ selectedComponentKey: key }),
+
+  toggleIsolateComponent: (key) =>
+    set((state) => ({
+      isolatedComponentKey:
+        state.isolatedComponentKey === key ? null : key,
+    })),
+
+  renameComponent: (key, nextName) => {
+    const current = get().cadIr;
+    if (!current || !nextName.trim()) return;
+    const next = cloneIr(current);
+    const comp = next.components.find((c) => c.component_key === key);
+    if (!comp) return;
+    comp.name = nextName.trim();
+    get().setCadIr(next, true);
+  },
+
+  updateComponentMaterial: (key, materialCode) => {
+    const current = get().cadIr;
+    if (!current) return;
+    const next = cloneIr(current);
+    const comp = next.components.find((c) => c.component_key === key);
+    if (!comp) return;
+    comp.material_code = materialCode;
+    get().setCadIr(next, true);
+  },
+
+  updateComponentTransform: (key, axisIndex, field, value) => {
+    const current = get().cadIr;
+    if (!current || !Number.isFinite(value)) return;
+    const next = cloneIr(current);
+    const comp = next.components.find((c) => c.component_key === key);
+    if (!comp) return;
+    comp.transform[field][axisIndex] = value;
+    get().setCadIr(next, true);
+  },
+
+  updateComponentOpNumber: (key, opIndex, propName, value) => {
+    const current = get().cadIr;
+    if (!current || !Number.isFinite(value) || value <= 0) return;
+    const next = cloneIr(current);
+    const comp = next.components.find((c) => c.component_key === key);
+    if (!comp || !comp.operations[opIndex]) return;
+    const op = comp.operations[opIndex] as Record<string, unknown>;
+    op[propName] = value;
+    get().setCadIr(next, true);
+  },
+
+  duplicateComponent: (key) => {
+    const current = get().cadIr;
+    if (!current) return;
+    const next = cloneIr(current);
+    const orig = next.components.find((c) => c.component_key === key);
+    if (!orig) return;
+    const copy: CadComponent = JSON.parse(JSON.stringify(orig));
+    let suffix = 2;
+    let candidate = `${orig.component_key}_${suffix}`;
+    while (next.components.some((c) => c.component_key === candidate)) {
+      suffix += 1;
+      candidate = `${orig.component_key}_${suffix}`;
+    }
+    copy.component_key = candidate;
+    copy.name = `${orig.name} (${suffix})`;
+    copy.transform.position_mm = [
+      orig.transform.position_mm[0] + 25,
+      orig.transform.position_mm[1],
+      orig.transform.position_mm[2],
+    ];
+    next.components.push(copy);
+    get().setCadIr(next, true);
+    set({ selectedComponentKey: copy.component_key });
+  },
+
+  deleteComponent: (key) => {
+    const current = get().cadIr;
+    if (!current || current.components.length <= 1) return;
+    const next = cloneIr(current);
+    next.components = next.components.filter((c) => c.component_key !== key);
+    get().setCadIr(next, true);
+    set((state) => ({
+      selectedComponentKey:
+        state.selectedComponentKey === key ? null : state.selectedComponentKey,
+      isolatedComponentKey:
+        state.isolatedComponentKey === key ? null : state.isolatedComponentKey,
+    }));
+  },
+
+  setViewportTheme: (viewportTheme) => set({ viewportTheme }),
+  setRenderMode: (renderMode) => set({ renderMode }),
+  triggerCameraPreset: (cameraPreset) =>
+    set((state) => ({ cameraPreset, cameraNonce: state.cameraNonce + 1 })),
+  toggleDimensions: () =>
+    set((state) => ({ showDimensions: !state.showDimensions })),
+  setSectionEnabled: (sectionEnabled) => set({ sectionEnabled }),
+  setSectionHeightRatio: (sectionHeightRatio) => set({ sectionHeightRatio }),
+
+  saveVersionSnapshot: (summary) => {
+    const state = get();
+    if (!state.cadIr) return null;
+    const nextNum =
+      state.versions.length > 0
+        ? Math.max(...state.versions.map((v) => v.versionNumber)) + 1
+        : 1;
+    const snap: SavedVersionSnapshot = {
+      versionNumber: nextNum,
+      savedAt: new Date().toISOString(),
+      summary: summary || `Revision v${nextNum} (${state.cadIr.components.length} components)`,
+      cadIr: cloneIr(state.cadIr),
+      validationReport: state.validationReport,
+    };
+    set({
+      versions: [snap, ...state.versions],
+      activeVersionNumber: nextNum,
+    });
+    return snap;
+  },
+
+  restoreVersionSnapshot: (versionNumber) => {
+    const snap = get().versions.find((v) => v.versionNumber === versionNumber);
+    if (!snap) return;
+    get().setCadIr(snap.cadIr, true);
+    set({
+      activeVersionNumber: versionNumber,
+      validationReport: snap.validationReport,
+    });
+  },
+
+  resetWorkspace: () =>
+    set({
+      cadIr: null,
+      undoStack: [],
+      redoStack: [],
+      interpretation: null,
+      approvedAssumptions: {},
+      clarificationAnswers: {},
+      referenceImageAnalysis: null,
+      jobStatus: "idle",
+      jobError: null,
+      glbDataUrl: null,
+      stepRoundtripVerified: false,
+      boundingBoxMm: null,
+      estimatedVolumeCm3: null,
+      estimatedMassG: null,
+      builtComponents: [],
+      validationReport: null,
+      files: [],
+      correctionHistory: [],
+      messages: [],
+      selectedComponentKey: null,
+      isolatedComponentKey: null,
+    }),
+}));

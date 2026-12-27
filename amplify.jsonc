@@ -1,0 +1,21 @@
+{
+  "name": "formfactor",
+  "env": {
+    "production": {},
+    "preview": {}
+  },
+  "deploy": {
+    "install": "npm ci",
+    "build": "npx @aws-amplifygen3/adapter-nextjs",
+    "output_directory": ".amplify"
+  },
+  "backend": {
+    "auth": {
+      "appName": "FormFactor",
+      "emailAndPassword": {
+        "enabled": true,
+        "minPasswordLength": 8
+      }
+    }
+  }
+}

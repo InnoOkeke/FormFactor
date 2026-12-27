@@ -1,0 +1,43 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630" fill="none" role="img" aria-label="FormFactor OpenGraph Card">
+  <title>FormFactor — Describe it. Design it. Validate it. Manufacture it.</title>
+  <defs>
+    <pattern id="og-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#292E36" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <rect width="1200" height="630" fill="#171A1F" />
+  <rect width="1200" height="630" fill="url(#og-grid)" />
+  <rect x="28" y="28" width="1144" height="574" stroke="#292E36" stroke-width="2" />
+
+  <!-- Corner Orange Ticks -->
+  <rect x="28" y="28" width="20" height="4" fill="#FF7139" />
+  <rect x="28" y="28" width="4" height="20" fill="#FF7139" />
+  <rect x="1152" y="598" width="20" height="4" fill="#FF7139" />
+  <rect x="1168" y="582" width="4" height="20" fill="#FF7139" />
+
+  <!-- Centered Large Mark + Wordmark -->
+  <g transform="translate(88 96)">
+    <g transform="scale(1.25)">
+      <polygon points="6,6 22,6 22,10 10,10 10,22 6,22" fill="#D8D9D5" />
+      <polygon points="42,6 58,6 58,22 54,22 54,10 42,10" fill="#D8D9D5" />
+      <polygon points="54,42 58,42 58,58 42,58 42,54 54,54" fill="#D8D9D5" />
+      <polygon points="6,42 10,42 10,54 22,54 22,58 6,58" fill="#D8D9D5" />
+      <polygon points="17,17 47,17 47,24 25,24 25,30 39,30 39,37 25,37 25,47 17,47" fill="#F5F4F0" />
+      <rect x="37" y="39" width="10" height="8" fill="#FF7139" />
+    </g>
+    <text x="108" y="54" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="44" font-weight="800" letter-spacing="6.5">FORMFACTOR</text>
+  </g>
+
+  <text x="88" y="280" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="60" font-weight="800" letter-spacing="-1">Your ideas deserve</text>
+  <text x="88" y="350" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="60" font-weight="800" letter-spacing="-1">to become real.</text>
+
+  <text x="88" y="416" fill="#D8D9D5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="24">AI-powered parametric CAD, geometry validation, and</text>
+  <text x="88" y="450" fill="#D8D9D5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="24">manufacturing-ready STEP, STL, GLB, and CadQuery exports.</text>
+
+  <!-- Bottom Industrial Bar -->
+  <rect x="88" y="512" width="1024" height="2" fill="#292E36" />
+  <rect x="88" y="512" width="160" height="2" fill="#FF7139" />
+  <text x="88" y="554" fill="#FF7139" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="16" font-weight="700" letter-spacing="2">DESCRIBE IT. DESIGN IT. VALIDATE IT. MANUFACTURE IT.</text>
+  <text x="1112" y="554" text-anchor="end" fill="#D8D9D5" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="15" letter-spacing="1.5">POWERED BY AWS AMPLIFY</text>
+</svg>

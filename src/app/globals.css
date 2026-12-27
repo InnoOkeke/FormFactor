@@ -1,0 +1,62 @@
+@import "tailwindcss";
+@import "../../brand/tokens.css";
+
+@theme inline {
+  --font-display: var(--ff-font-display);
+  --font-sans: var(--ff-font-sans);
+  --font-mono: var(--ff-font-mono);
+
+  --color-graphite: #171A1F;
+  --color-warm-white: #F5F4F0;
+  --color-industrial-orange: #FF7139;
+  --color-slate-panel: #292E36;
+  --color-steel-grey: #D8D9D5;
+  --color-verified-green: #267A61;
+  --color-error-red: #D94B45;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
+  font-family: var(--ff-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Precision engineering numerals */
+.font-tech {
+  font-family: var(--ff-font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.font-heading {
+  font-family: var(--ff-font-display);
+}
+
+/* Subtle CAD drafting grid (solid 1px rules — zero gradients) */
+.cad-grid-surface {
+  background-color: var(--bg-canvas);
+  background-image:
+    linear-gradient(to right, var(--border-subtle) 1px, transparent 1px),
+    linear-gradient(to bottom, var(--border-subtle) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+.cad-grid-viewport-dark {
+  background-color: #171A1F;
+  background-image:
+    linear-gradient(to right, #22272F 1px, transparent 1px),
+    linear-gradient(to bottom, #22272F 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* Accessible focus outline in Industrial Orange */
+:focus-visible {
+  outline: 2px solid #FF7139;
+  outline-offset: 2px;
+}

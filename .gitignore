@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnp
+.pnp.js
+
+# Next.js & Build Outputs
+.next/
+out/
+build/
+dist/
+
+# Amplify Gen 3 Local & Build State
+/.amplify/
+.secrets/
+amplify.local.json
+
+# Environment Files
+.env
+.env.local
+.env.development.local
+.env.test.local
+.env.production.local
+
+# Python CAD Worker
+cad-worker/.venv/
+cad-worker/__pycache__/
+**/__pycache__/
+*.pyc
+
+# Internal Design & Specification Drafts
+prompt.md
+design.md
+
+# OS / Editor
+.DS_Store
+Thumbs.db
+*.tsbuildinfo
+next-env.d.ts
+
+/amplify.local.json

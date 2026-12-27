@@ -1,0 +1,354 @@
+import { generateText } from "ai";
+import { z } from "zod";
+import { BEDROCK_MODELS, getBedrockProvider } from "@/lib/amplify-server";
+import {
+  ALLOWED_MATERIAL_CODES,
+  CAD_IR_SCHEMA_VERSION,
+  CadIrDocumentSchema,
+  ProductInterpretationSchema,
+  type CadIrDocument,
+  type ProductInterpretation,
+  type ValidationReportPayload,
+} from "@/lib/cad-ir/schema";
+
+/**
+ * Extracts a JSON object from model output, handling fenced code blocks
+ * or surrounding commentary from reasoning models.
+ */
+export function extractJsonObject(raw: string): unknown {
+  const trimmed = raw.trim();
+  // 1. Direct parse
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    // continue
+  }
+  // 2. Markdown ```json ... ``` fence
+  const fenceMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fenceMatch?.[1]) {
+    try {
+      return JSON.parse(fenceMatch[1].trim());
+    } catch {
+      // continue
+    }
+  }
+  // 3. First outermost { ... } block
+  const start = trimmed.indexOf("{");
+  const end = trimmed.lastIndexOf("}");
+  if (start !== -1 && end > start) {
+    return JSON.parse(trimmed.slice(start, end + 1));
+  }
+  throw new Error("Model output did not contain a valid JSON object.");
+}
+
+async function generateValidatedJson<T>(options: {
+  modelId: string;
+  system: string;
+  prompt: string;
+  schema: z.ZodType<T>;
+  maxRepairAttempts?: number;
+  temperature?: number;
+}): Promise<{ data: T; modelId: string }> {
+  const bedrock = getBedrockProvider();
+  const model = bedrock(options.modelId);
+  const maxAttempts = 1 + (options.maxRepairAttempts ?? 1);
+
+  let currentPrompt = options.prompt;
+  let lastError = "Unknown schema validation error";
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const { text } = await generateText({
+      model,
+      system: options.system,
+      prompt: currentPrompt,
+      temperature: options.temperature ?? 0.2,
+      maxOutputTokens: 4096,
+    });
+
+    try {
+      const parsed = extractJsonObject(text);
+      const validated = options.schema.parse(parsed);
+      return { data: validated, modelId: options.modelId };
+    } catch (err) {
+      lastError = err instanceof Error ? err.message : String(err);
+      if (attempt < maxAttempts) {
+        currentPrompt = `${options.prompt}\n\nYour previous JSON response failed strict schema validation:\n${lastError}\n\nReturn ONLY a single valid JSON object matching the exact schema. No markdown fences, no commentary.`;
+      }
+    }
+  }
+
+  throw new Error(
+    `AI output failed schema validation after ${maxAttempts} attempts: ${lastError}`
+  );
+}
+
+/**
+ * Multimodal reference image analysis using a real vision-capable Amazon Bedrock model
+ * (default: eu.amazon.nova-pro-v1:0). Never fakes image understanding on text-only DeepSeek.
+ */
+export async function analyzeReferenceImage(params: {
+  imageBytes: Uint8Array;
+  mimeType: "image/png" | "image/jpeg" | "image/webp";
+  userNotes?: string;
+}): Promise<{ observations: string; modelId: string }> {
+  const modelId = BEDROCK_MODELS.vision();
+  const bedrock = getBedrockProvider();
+  const model = bedrock(modelId);
+
+  const { text } = await generateText({
+    model,
+    system:
+      "You are an industrial design engineer analyzing a reference photograph for CAD specification. " +
+      "Describe ONLY visually observable geometry: overall form factor, distinct physical components, " +
+      "relative proportions, openings/ports/vents, joints, and apparent surface finish. " +
+      "Explicitly state that visual dimensions are unmeasured estimates and must be confirmed by the user.",
+    messages: [
+      {
+        role: "user",
+        content: [
+          {
+            type: "image",
+            image: params.imageBytes,
+            mediaType: params.mimeType,
+          },
+          {
+            type: "text",
+            text: params.userNotes
+              ? `Analyze this reference product image alongside the user's notes: "${params.userNotes}"`
+              : "Analyze this reference product image for physical components, proportions, and engineering features.",
+          },
+        ],
+      },
+    ],
+    temperature: 0.2,
+    maxOutputTokens: 1200,
+  });
+
+  return { observations: text.trim(), modelId };
+}
+
+/**
+ * Stage 1 & 2: Natural-language intent interpretation + clarification questioning.
+ * Strictly distinguishes confirmed requirements from assumptions needing approval.
+ */
+export async function interpretProductIntent(params: {
+  description: string;
+  conversationHistory?: Array<{ role: "user" | "assistant"; content: string }>;
+  preferredUnits?: "mm" | "cm" | "in";
+  preferredProcess?: "fdm" | "sla" | "cnc" | "injection_moulding";
+  referenceImageAnalysis?: string;
+}): Promise<{ interpretation: ProductInterpretation; modelId: string }> {
+  const modelId = BEDROCK_MODELS.engineering();
+
+  const system = `You are FormFactor's Principal Mechanical & Product Engineer.
+Your job is to interpret natural-language product descriptions into structured engineering requirements.
+
+CRITICAL ENGINEERING RULES:
+1. NEVER silently invent critical dimensions or constraints as confirmed requirements.
+2. Strictly separate "confirmed_requirements" (ONLY facts explicitly stated by the user) from "engineering_assumptions" (proposed values that REQUIRE user approval).
+3. Ask targeted "clarification_questions" whenever essential dimensions, load/functional requirements, material, detachability, or manufacturing constraints are missing.
+4. Set "ready_for_cad_plan": true ONLY if the user has provided enough core dimensions/intent (or explicitly approved assumptions) to construct a coherent first parametric CAD assembly.
+5. Output ONLY a single valid JSON object matching this exact shape:
+{
+  "product_name": string,
+  "category": string,
+  "intended_purpose": string,
+  "units": "mm" | "cm" | "in",
+  "manufacturing_process": "fdm" | "sla" | "cnc" | "injection_moulding",
+  "confirmed_requirements": {
+    "dimensions": string[],
+    "components": string[],
+    "materials": string[],
+    "functional_requirements": string[],
+    "mechanical_requirements": string[],
+    "electrical_requirements": string[],
+    "aesthetic_preferences": string[],
+    "assembly_requirements": string[],
+    "constraints": string[]
+  },
+  "engineering_assumptions": [
+    { "id": string, "topic": string, "proposed_value": string, "unit": string, "rationale": string, "requires_approval": true }
+  ],
+  "proposed_suggestions": string[],
+  "clarification_questions": [
+    { "id": string, "question": string, "why_it_matters": string, "suggested_options": string[], "critical": boolean }
+  ],
+  "ready_for_cad_plan": boolean,
+  "assistant_reply": string
+}`;
+
+  const historyText = params.conversationHistory?.length
+    ? `\nPrevious conversation:\n${params.conversationHistory
+        .map((m) => `${m.role.toUpperCase()}: ${m.content}`)
+        .join("\n")}\n`
+    : "";
+
+  const imageBlock = params.referenceImageAnalysis
+    ? `\nReference image visual analysis (unmeasured observations):\n${params.referenceImageAnalysis}\n`
+    : "";
+
+  const prompt = `User product request: "${params.description}"
+Preferred display units: ${params.preferredUnits ?? "mm"}
+Preferred manufacturing process: ${params.preferredProcess ?? "fdm"}${historyText}${imageBlock}
+
+Return the strict JSON ProductInterpretation object.`;
+
+  const result = await generateValidatedJson({
+    modelId,
+    system,
+    prompt,
+    schema: ProductInterpretationSchema,
+    maxRepairAttempts: 2,
+    temperature: 0.2,
+  });
+
+  return { interpretation: result.data, modelId: result.modelId };
+}
+
+const CAD_IR_SYSTEM_PROMPT = `You are FormFactor's Parametric CAD Architect.
+You compile approved engineering specifications into a strict, deterministic CAD Intermediate Representation (IR v${CAD_IR_SCHEMA_VERSION}) that our OpenCascade / CadQuery worker builds into genuine B-Rep solids.
+
+COORDINATE SYSTEM & GEOMETRY RULES:
+- Right-handed Z-up coordinate system. Ground build plate is Z = 0. All components sit at Z >= 0.
+- ALL dimensions in operations and transforms MUST be in millimeters ("mm").
+- Break every multi-part product into distinct, individually editable components with stable snake_case "component_key" identifiers (e.g., "base_housing", "lower_arm", "hinge_joint_1", "upper_arm", "led_head", "diffuser", "usbc_port_housing").
+- Components must connect/mate cleanly without unintended solid collisions (or maintain >= 0.3 mm clearance for detachable/moving parts) and fit inside the target manufacturing profile build volume where practical.
+- Every primitive/operation creates real solid geometry. The FIRST operation of every component MUST be a solid creator ("box", "cylinder", "cone", "sphere", "extrude_polygon", or "revolve_profile").
+- Subsequent operations may modify the component: "union_box", "union_cylinder", "cut_box", "cut_cylinder", "shell", "fillet", "chamfer".
+- Keep fillet radius_mm conservative (<= 20% of smallest wall/feature thickness, typically 1.0–4.0 mm) and shell thickness_mm >= 1.6 mm for FDM (or >= 1.0 mm for SLA) so OpenCascade B-Rep operations succeed reliably.
+- Allowed material_code values: ${ALLOWED_MATERIAL_CODES.join(", ")}.
+- Provide meaningful editable "parameters" at both product and component levels with realistic min, max, step, and unit ("mm" | "deg" | "count").
+
+ALLOWED OPERATIONS SCHEMA:
+- {"op":"box","width_mm":number,"depth_mm":number,"height_mm":number,"centered":boolean,"offset_mm":[x,y,z]}
+- {"op":"cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","centered":boolean,"offset_mm":[x,y,z]}
+- {"op":"cone","bottom_radius_mm":number,"top_radius_mm":number,"height_mm":number,"offset_mm":[x,y,z]}
+- {"op":"sphere","radius_mm":number,"offset_mm":[x,y,z]}
+- {"op":"extrude_polygon","plane":"XY"|"XZ"|"YZ","points_2d_mm":[[x,y],...],"height_mm":number,"offset_mm":[x,y,z]}
+- {"op":"revolve_profile","points_2d_mm":[[r,z],...],"angle_deg":number,"offset_mm":[x,y,z]}
+- {"op":"union_box","width_mm":number,"depth_mm":number,"height_mm":number,"offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}
+- {"op":"union_cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}
+- {"op":"cut_box","width_mm":number,"depth_mm":number,"height_mm":number,"offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}
+- {"op":"cut_cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}
+- {"op":"shell","thickness_mm":number,"open_face":"+Z"|"-Z"|"+X"|"-X"|"+Y"|"-Y"|"none"}
+- {"op":"fillet","radius_mm":number,"selector":"all"|"vertical"|"top"|"bottom"}
+- {"op":"chamfer","distance_mm":number,"selector":"all"|"vertical"|"top"|"bottom"}
+
+Output ONLY a single valid JSON object conforming strictly to CadIrDocumentSchema. No markdown fences or prose.`;
+
+/**
+ * Stage 3 & 4: Generate a validated parametric CAD IR plan from approved specifications.
+ */
+export async function generateCadPlan(params: {
+  specification: ProductInterpretation;
+  approvedAssumptions?: Record<string, string>;
+  userAnswers?: Record<string, string>;
+  profileCode?: string;
+}): Promise<{ cadIr: CadIrDocument; modelId: string }> {
+  const modelId = BEDROCK_MODELS.engineering();
+
+  const prompt = `Generate a complete, realistic multi-component CadIrDocument (schema_version "${CAD_IR_SCHEMA_VERSION}") for this approved engineering specification:
+
+Product Interpretation:
+${JSON.stringify(params.specification, null, 2)}
+
+User Answers to Clarifications:
+${JSON.stringify(params.userAnswers ?? {}, null, 2)}
+
+Approved Engineering Assumptions:
+${JSON.stringify(params.approvedAssumptions ?? {}, null, 2)}
+
+Target Manufacturing Profile Code: ${params.profileCode ?? "fdm_standard_220"}
+
+Ensure every component has realistic proportions, proper Z >= 0 assembly alignment (position_mm places each component's center or base accurately so parts connect cleanly), valid material_code, and conservative fillets/shells.`;
+
+  const result = await generateValidatedJson({
+    modelId,
+    system: CAD_IR_SYSTEM_PROMPT,
+    prompt,
+    schema: CadIrDocumentSchema,
+    maxRepairAttempts: 2,
+    temperature: 0.15,
+  });
+
+  return { cadIr: result.data, modelId: result.modelId };
+}
+
+/**
+ * Conversational component-level modification:
+ * Preserves stable component_keys and untouched components while applying the requested change.
+ */
+export async function modifyCadIr(params: {
+  currentCadIr: CadIrDocument;
+  instruction: string;
+  selectedComponentKey?: string | null;
+}): Promise<{ cadIr: CadIrDocument; modelId: string }> {
+  const modelId = BEDROCK_MODELS.engineering();
+
+  const prompt = `Modify the following existing CadIrDocument according to the user's engineering instruction.
+
+CRITICAL MODIFICATION RULES:
+- Preserve ALL existing stable "component_key" identifiers unless the user explicitly asks to delete or replace a component.
+- Do NOT alter unrelated components unnecessarily; update connected component transforms only when required to maintain clean assembly attachment/clearance.
+- Return the complete updated CadIrDocument JSON.
+
+Selected Component Context: ${params.selectedComponentKey ?? "entire assembly"}
+User Instruction: "${params.instruction}"
+
+Current CadIrDocument:
+${JSON.stringify(params.currentCadIr, null, 2)}`;
+
+  const result = await generateValidatedJson({
+    modelId,
+    system: CAD_IR_SYSTEM_PROMPT,
+    prompt,
+    schema: CadIrDocumentSchema,
+    maxRepairAttempts: 2,
+    temperature: 0.15,
+  });
+
+  return { cadIr: result.data, modelId: result.modelId };
+}
+
+/**
+ * Stage 7: Bounded AI-assisted correction when real OpenCascade / Trimesh validation fails.
+ */
+export async function correctCadIrFromValidation(params: {
+  currentCadIr: CadIrDocument;
+  validationReport?: ValidationReportPayload | null;
+  cadEngineError?: string | null;
+  attemptNumber: number;
+}): Promise<{ cadIr: CadIrDocument; modelId: string }> {
+  const modelId = BEDROCK_MODELS.engineering();
+
+  const diagnostics = {
+    attempt: params.attemptNumber,
+    cad_engine_error: params.cadEngineError ?? null,
+    failed_or_warning_checks:
+      params.validationReport?.checks.filter(
+        (c) => c.status === "failed" || c.status === "warning"
+      ) ?? [],
+  };
+
+  const prompt = `Real OpenCascade / Trimesh geometry construction or DFM validation reported issues on attempt ${params.attemptNumber}.
+Fix ONLY the affected components/operations to resolve every critical failure while preserving the product's design intent and component_keys.
+
+Real Diagnostics:
+${JSON.stringify(diagnostics, null, 2)}
+
+Current CadIrDocument:
+${JSON.stringify(params.currentCadIr, null, 2)}
+
+Return the corrected CadIrDocument JSON.`;
+
+  const result = await generateValidatedJson({
+    modelId,
+    system: CAD_IR_SYSTEM_PROMPT,
+    prompt,
+    schema: CadIrDocumentSchema,
+    maxRepairAttempts: 1,
+    temperature: 0.1,
+  });
+
+  return { cadIr: result.data, modelId: result.modelId };
+}

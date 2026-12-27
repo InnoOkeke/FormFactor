@@ -1,0 +1,594 @@
+"use client";
+
+import React, { useRef, useState } from "react";
+import {
+  AlertCircle,
+  Check,
+  Cpu,
+  ImagePlus,
+  Loader2,
+  Play,
+  Send,
+  Sparkles,
+  Wrench,
+  X,
+} from "lucide-react";
+import { MANUFACTURING_PROFILES } from "@/lib/materials-catalog";
+import type { ManufacturingProcess, UnitSystem } from "@/lib/database.types";
+import { useWorkspaceStore } from "@/store/workspace-store";
+
+interface AiAssistantPanelProps {
+  projectUnits: UnitSystem;
+  projectProcess: ManufacturingProcess;
+  onRunCadBuild: (overrideIr?: unknown) => Promise<void>;
+}
+
+export function AiAssistantPanel({
+  projectUnits,
+  projectProcess,
+  onRunCadBuild,
+}: AiAssistantPanelProps) {
+  const cadIr = useWorkspaceStore((s) => s.cadIr);
+  const interpretation = useWorkspaceStore((s) => s.interpretation);
+  const approvedAssumptions = useWorkspaceStore((s) => s.approvedAssumptions);
+  const clarificationAnswers = useWorkspaceStore((s) => s.clarificationAnswers);
+  const referenceImageAnalysis = useWorkspaceStore((s) => s.referenceImageAnalysis);
+  const messages = useWorkspaceStore((s) => s.messages);
+  const jobStatus = useWorkspaceStore((s) => s.jobStatus);
+  const jobError = useWorkspaceStore((s) => s.jobError);
+  const selectedComponentKey = useWorkspaceStore((s) => s.selectedComponentKey);
+
+  const setInterpretation = useWorkspaceStore((s) => s.setInterpretation);
+  const setApprovedAssumption = useWorkspaceStore((s) => s.setApprovedAssumption);
+  const setClarificationAnswer = useWorkspaceStore((s) => s.setClarificationAnswer);
+  const addMessage = useWorkspaceStore((s) => s.addMessage);
+  const setCadIr = useWorkspaceStore((s) => s.setCadIr);
+  const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
+  const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
+
+  const [promptInput, setPromptInput] = useState("");
+  const [units, setUnits] = useState<UnitSystem>(projectUnits);
+  const [profileCode, setProfileCode] = useState<string>(
+    projectProcess === "sla"
+      ? "sla_desktop_145"
+      : projectProcess === "cnc"
+        ? "cnc_3axis_framework"
+        : "fdm_large_300"
+  );
+  const [refImageName, setRefImageName] = useState<string | null>(null);
+  const [refImageBase64, setRefImageBase64] = useState<string | null>(null);
+  const [refImageMime, setRefImageMime] = useState<
+    "image/png" | "image/jpeg" | "image/webp" | null
+  >(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isBusy = [
+    "interpreting",
+    "planning",
+    "generating",
+    "validating",
+    "correcting",
+  ].includes(jobStatus);
+
+  function handleImageSelect(e: React.ChangeEvent<HTMLInputElement>) {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!["image/png", "image/jpeg", "image/webp"].includes(file.type)) {
+      setJobStatus("failed", "Reference image must be PNG, JPEG, or WebP.");
+      return;
+    }
+    if (file.size > 4.5 * 1024 * 1024) {
+      setJobStatus("failed", "Reference image must be under 4.5 MB.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = String(reader.result || "");
+      const base64 = result.includes(",") ? result.split(",")[1] : result;
+      setRefImageName(file.name);
+      setRefImageBase64(base64);
+      setRefImageMime(file.type as "image/png" | "image/jpeg" | "image/webp");
+      setJobStatus("idle", null);
+    };
+    reader.readAsDataURL(file);
+  }
+
+  async function handleInterpretOrModify(e: React.FormEvent) {
+    e.preventDefault();
+    const text = promptInput.trim();
+    if (!text || isBusy) return;
+
+    addMessage({
+      role: "user",
+      content:
+        cadIr && selectedComponentKey
+          ? `[Component: ${selectedComponentKey}] ${text}`
+          : text,
+    });
+    setPromptInput("");
+
+    // If a CAD IR already exists, treat conversational input as component/assembly modification!
+    if (cadIr) {
+      setJobStatus("planning", null);
+      try {
+        const res = await fetch("/api/ai/plan", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            mode: "modify",
+            currentCadIr: cadIr,
+            instruction: text,
+            selectedComponentKey,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.error || `Modification failed (HTTP ${res.status})`);
+        }
+        setCadIr(data.cadIr, true);
+        saveVersionSnapshot(`AI edit: ${text.slice(0, 60)}`);
+        addMessage({
+          role: "assistant",
+          modelId: data.modelId,
+          content: `Updated CAD IR (${data.cadIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`,
+        });
+        await onRunCadBuild(data.cadIr);
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to modify CAD design.";
+        setJobStatus("failed", msg);
+        addMessage({ role: "system", content: `Error: ${msg}` });
+      }
+      return;
+    }
+
+    // Otherwise run Stage 1 & 2 Intent Interpretation (+ real Bedrock vision if reference image uploaded)
+    setJobStatus("interpreting", null);
+    try {
+      const selectedProfile = MANUFACTURING_PROFILES.find((p) => p.code === profileCode);
+      const res = await fetch("/api/ai/interpret", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          description: text,
+          preferredUnits: units,
+          preferredProcess: selectedProfile?.process ?? projectProcess,
+          conversationHistory: messages
+            .filter((m) => m.role === "user" || m.role === "assistant")
+            .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+          referenceImageBase64: refImageBase64 ?? undefined,
+          referenceImageMimeType: refImageMime ?? undefined,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `Interpretation failed (HTTP ${res.status})`);
+      }
+
+      setInterpretation(data.interpretation, data.referenceImageAnalysis);
+      setJobStatus(
+        data.interpretation.ready_for_cad_plan ? "idle" : "awaiting_clarification",
+        null
+      );
+
+      const modelTag = data.visionModelId
+        ? `${data.modelId} + ${data.visionModelId}`
+        : data.modelId;
+
+      addMessage({
+        role: "assistant",
+        modelId: modelTag,
+        content: data.interpretation.assistant_reply,
+      });
+
+      // Clear attached reference photo after analysis
+      setRefImageName(null);
+      setRefImageBase64(null);
+      setRefImageMime(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Intent interpretation failed.";
+      setJobStatus("failed", msg);
+      addMessage({ role: "system", content: `Error: ${msg}` });
+    }
+  }
+
+  async function handleGenerateCadPlan() {
+    if (!interpretation || isBusy) return;
+    setJobStatus("planning", null);
+    try {
+      const res = await fetch("/api/ai/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "generate",
+          specification: interpretation,
+          approvedAssumptions,
+          userAnswers: clarificationAnswers,
+          profileCode,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data.error || `CAD planning failed (HTTP ${res.status})`);
+      }
+      setCadIr(data.cadIr, true);
+      saveVersionSnapshot(`Initial CAD IR: ${data.cadIr.product_name}`);
+      addMessage({
+        role: "assistant",
+        modelId: data.modelId,
+        content: `Compiled validated CAD IR v${data.cadIr.schema_version} with ${data.cadIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`,
+      });
+      await onRunCadBuild(data.cadIr);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to generate CAD plan.";
+      setJobStatus("failed", msg);
+      addMessage({ role: "system", content: `Error: ${msg}` });
+    }
+  }
+
+  return (
+    <aside className="h-full flex flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] overflow-hidden">
+      {/* Header + Real Job Status Indicator */}
+      <div className="px-3.5 py-2.5 border-b border-[var(--border-subtle)] flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 text-xs font-tech font-semibold">
+          <Cpu className="w-3.5 h-3.5 text-[#FF7139]" aria-hidden="true" />
+          <span>AI DESIGN ASSISTANT</span>
+        </div>
+        <span
+          className="px-1.5 py-0.5 text-[10px] font-tech uppercase font-semibold border"
+          style={{
+            borderColor:
+              jobStatus === "failed"
+                ? "#D94B45"
+                : jobStatus === "completed"
+                  ? "#267A61"
+                  : isBusy
+                    ? "#FF7139"
+                    : "var(--border-subtle)",
+            color:
+              jobStatus === "failed"
+                ? "#D94B45"
+                : jobStatus === "completed"
+                  ? "#267A61"
+                  : isBusy
+                    ? "#FF7139"
+                    : "var(--text-muted)",
+          }}
+        >
+          {jobStatus.replace("_", " ")}
+        </span>
+      </div>
+
+      {/* Config Strip (Units + Process Profile) */}
+      <div className="px-3 py-2 border-b border-[var(--border-subtle)] bg-[var(--bg-canvas)] grid grid-cols-12 gap-2 text-xs font-tech">
+        <select
+          aria-label="Display Units"
+          value={units}
+          onChange={(e) => setUnits(e.target.value as UnitSystem)}
+          className="col-span-4 px-2 py-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+        >
+          <option value="mm">mm</option>
+          <option value="cm">cm</option>
+          <option value="in">in</option>
+        </select>
+        <select
+          aria-label="Manufacturing Profile"
+          value={profileCode}
+          onChange={(e) => setProfileCode(e.target.value)}
+          className="col-span-8 px-2 py-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+        >
+          {MANUFACTURING_PROFILES.map((p) => (
+            <option key={p.code} value={p.code}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Scrollable Conversation & Clarification Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        {jobError && (
+          <div
+            role="alert"
+            className="p-2.5 border border-[var(--status-failed-fg)] bg-[var(--status-failed-bg)] text-xs flex items-start gap-2"
+          >
+            <AlertCircle className="w-4 h-4 text-[var(--status-failed-fg)] shrink-0 mt-0.5" />
+            <span className="leading-relaxed break-words">{jobError}</span>
+          </div>
+        )}
+
+        {messages.length === 0 && (
+          <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3.5 space-y-2.5">
+            <div className="text-xs font-tech text-[#FF7139] font-semibold">
+              STAGE 1 // DESCRIBE YOUR PRODUCT
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Describe what you want to build in plain language—dimensions, materials, ports,
+              joints, or detachability. You can also attach a reference photo (analyzed via
+              Amazon Bedrock Nova Pro).
+            </p>
+            <button
+              type="button"
+              onClick={() =>
+                setPromptInput(
+                  "I want to create a modern adjustable desk lamp with a circular aluminium base (130 mm diameter), a two-joint adjustable arm, an LED head, and a USB-C charging port cutout. Total height around 320 mm."
+                )
+              }
+              className="w-full text-left px-2.5 py-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[#FF7139] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors cursor-pointer"
+            >
+              <span className="font-tech text-[10px] text-[#FF7139] block mb-0.5">
+                LOAD PROMPT TEMPLATE
+              </span>
+              Adjustable desk lamp with circular base, two-joint arm, LED head &amp; USB-C
+            </button>
+          </div>
+        )}
+
+        {/* Chat Messages */}
+        {messages.map((m) => (
+          <div
+            key={m.id}
+            className={`p-3 border text-xs leading-relaxed ${
+              m.role === "user"
+                ? "border-[var(--border-strong)] bg-[var(--bg-canvas)]"
+                : m.role === "system"
+                  ? "border-[var(--status-failed-fg)] bg-[var(--status-failed-bg)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2 mb-1 text-[10px] font-tech text-[var(--text-muted)]">
+              <span className="uppercase font-semibold">
+                {m.role === "user" ? "ENGINEER" : m.role === "assistant" ? "FORMFACTOR AI" : "SYSTEM"}
+              </span>
+              {m.modelId && <span>{m.modelId}</span>}
+            </div>
+            <div className="whitespace-pre-wrap">{m.content}</div>
+          </div>
+        ))}
+
+        {/* Reference Photo Analysis Readout */}
+        {referenceImageAnalysis && (
+          <div className="p-3 border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-xs space-y-1">
+            <div className="font-tech text-[10px] text-[#FF7139] font-semibold">
+              REFERENCE IMAGE OBSERVATIONS (UNMEASURED)
+            </div>
+            <p className="text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
+              {referenceImageAnalysis}
+            </p>
+          </div>
+        )}
+
+        {/* Stage 2: Confirmed Specs vs. Assumptions Requiring Approval vs. Questions */}
+        {interpretation && !cadIr && (
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3.5 space-y-3.5">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-tech font-semibold text-[#FF7139]">
+                STAGE 2 // SPEC REVIEW
+              </span>
+              <span className="text-[10px] font-tech text-[var(--text-muted)]">
+                {interpretation.category}
+              </span>
+            </div>
+
+            {/* Confirmed Requirements */}
+            <div className="space-y-1">
+              <div className="text-[10px] font-tech font-semibold text-[#267A61]">
+                CONFIRMED REQUIREMENTS
+              </div>
+              <ul className="text-xs text-[var(--text-secondary)] space-y-1 list-disc pl-4">
+                {[
+                  ...interpretation.confirmed_requirements.dimensions,
+                  ...interpretation.confirmed_requirements.components,
+                  ...interpretation.confirmed_requirements.materials,
+                  ...interpretation.confirmed_requirements.functional_requirements,
+                ]
+                  .slice(0, 8)
+                  .map((req, idx) => (
+                    <li key={idx}>{req}</li>
+                  ))}
+              </ul>
+            </div>
+
+            {/* Engineering Assumptions (Require Explicit Approval) */}
+            {interpretation.engineering_assumptions.length > 0 && (
+              <div className="space-y-2 pt-2 border-t border-[var(--border-subtle)]">
+                <div className="text-[10px] font-tech font-semibold text-[var(--status-warning-fg)]">
+                  PROPOSED ASSUMPTIONS (APPROVE BEFORE BUILD)
+                </div>
+                {interpretation.engineering_assumptions.map((a) => {
+                  const isApproved = Boolean(approvedAssumptions[a.id]);
+                  return (
+                    <label
+                      key={a.id}
+                      className="flex items-start gap-2 p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs cursor-pointer"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={isApproved}
+                        onChange={(e) =>
+                          setApprovedAssumption(
+                            a.id,
+                            e.target.checked ? `${a.proposed_value} ${a.unit ?? ""}`.trim() : null
+                          )
+                        }
+                        className="mt-0.5 accent-[#FF7139]"
+                      />
+                      <span className="flex-1">
+                        <strong className="font-medium">{a.topic}:</strong>{" "}
+                        <span className="font-tech text-[#FF7139]">
+                          {a.proposed_value} {a.unit ?? ""}
+                        </span>
+                        <span className="block text-[11px] text-[var(--text-muted)] mt-0.5">
+                          {a.rationale}
+                        </span>
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Clarification Questions */}
+            {interpretation.clarification_questions.length > 0 && (
+              <div className="space-y-2.5 pt-2 border-t border-[var(--border-subtle)]">
+                <div className="text-[10px] font-tech font-semibold text-[var(--text-primary)]">
+                  CLARIFICATION QUESTIONS
+                </div>
+                {interpretation.clarification_questions.map((q) => (
+                  <div key={q.id} className="space-y-1.5">
+                    <div className="text-xs font-medium">{q.question}</div>
+                    {q.suggested_options.length > 0 && (
+                      <div className="flex flex-wrap gap-1">
+                        {q.suggested_options.map((opt) => (
+                          <button
+                            key={opt}
+                            type="button"
+                            onClick={() => setClarificationAnswer(q.id, opt)}
+                            className="px-2 py-0.5 text-[11px] font-tech border transition-colors cursor-pointer"
+                            style={{
+                              borderColor:
+                                clarificationAnswers[q.id] === opt
+                                  ? "#FF7139"
+                                  : "var(--border-subtle)",
+                              color:
+                                clarificationAnswers[q.id] === opt
+                                  ? "#FF7139"
+                                  : "var(--text-secondary)",
+                            }}
+                          >
+                            {opt}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={clarificationAnswers[q.id] ?? ""}
+                      onChange={(e) => setClarificationAnswer(q.id, e.target.value)}
+                      placeholder="Enter specification or select option above"
+                      className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]"
+                    />
+                  </div>
+                ))}
+              </div>
+            )}
+
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={handleGenerateCadPlan}
+              className="w-full py-2.5 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-50 flex items-center justify-center gap-2 cursor-pointer"
+            >
+              {isBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>Approve Spec &amp; Generate Parametric CAD</span>
+            </button>
+          </div>
+        )}
+
+        {/* Quick Rebuild B-Rep Action when CAD IR exists */}
+        {cadIr && (
+          <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2">
+            <div className="flex items-center justify-between text-[11px] font-tech">
+              <span className="text-[var(--text-secondary)]">
+                ACTIVE IR: {cadIr.components.length} PART(S)
+              </span>
+              {selectedComponentKey && (
+                <span className="text-[#FF7139]">TARGET: {selectedComponentKey}</span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={() => onRunCadBuild()}
+              className="w-full py-2 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {isBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Play className="w-3.5 h-3.5" />
+              )}
+              <span>Build B-Rep Solids &amp; Run Validation</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Prompt Input */}
+      <form
+        onSubmit={handleInterpretOrModify}
+        className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
+      >
+        {refImageName && (
+          <div className="flex items-center justify-between px-2.5 py-1 border border-[#FF7139] bg-[var(--bg-surface)] text-[11px] font-tech">
+            <span className="truncate text-[#FF7139]">REF IMAGE: {refImageName}</span>
+            <button
+              type="button"
+              onClick={() => {
+                setRefImageName(null);
+                setRefImageBase64(null);
+                setRefImageMime(null);
+              }}
+              className="ml-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        <textarea
+          rows={3}
+          value={promptInput}
+          onChange={(e) => setPromptInput(e.target.value)}
+          placeholder={
+            cadIr
+              ? selectedComponentKey
+                ? `Modify ${selectedComponentKey} (e.g. "Make it 15% wider" or "Change material to aluminium")…`
+                : 'Refine design (e.g. "Add two ventilation slots", "Increase wall thickness to 2.5 mm")…'
+              : "Describe your physical product idea with key dimensions and requirements…"
+          }
+          className="w-full px-2.5 py-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[#FF7139] focus:outline-none resize-none"
+        />
+
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              onChange={handleImageSelect}
+              className="hidden"
+            />
+            <button
+              type="button"
+              disabled={isBusy || Boolean(cadIr)}
+              onClick={() => fileInputRef.current?.click()}
+              title="Attach a reference image (analyzed via Bedrock Nova Pro)"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-tech border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+            >
+              <ImagePlus className="w-3.5 h-3.5" />
+              <span>REF PHOTO</span>
+            </button>
+          </div>
+
+          <button
+            type="submit"
+            disabled={isBusy || !promptInput.trim()}
+            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
+          >
+            {isBusy ? (
+              <Loader2 className="w-3.5 h-3.5 animate-spin" />
+            ) : cadIr ? (
+              <Wrench className="w-3.5 h-3.5" />
+            ) : (
+              <Send className="w-3.5 h-3.5" />
+            )}
+            <span>{cadIr ? "Apply Edit" : "Analyze Idea"}</span>
+          </button>
+        </div>
+      </form>
+    </aside>
+  );
+}

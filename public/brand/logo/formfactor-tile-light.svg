@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="FormFactor App Tile (Light)">
+  <rect width="128" height="128" fill="#F5F4F0" />
+  <rect x="1" y="1" width="126" height="126" stroke="#D8D9D5" stroke-width="2" />
+  <g transform="translate(24 24) scale(1.25)">
+    <polygon points="6,6 22,6 22,10 10,10 10,22 6,22" fill="#292E36" />
+    <polygon points="42,6 58,6 58,22 54,22 54,10 42,10" fill="#292E36" />
+    <polygon points="54,42 58,42 58,58 42,58 42,54 54,54" fill="#292E36" />
+    <polygon points="6,42 10,42 10,54 22,54 22,58 6,58" fill="#292E36" />
+    <polygon points="17,17 47,17 47,24 25,24 25,30 39,30 39,37 25,37 25,47 17,47" fill="#171A1F" />
+    <rect x="37" y="39" width="10" height="8" fill="#FF7139" />
+  </g>
+</svg>

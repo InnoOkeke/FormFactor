@@ -1,0 +1,115 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 640" width="1280" height="640" fill="none" role="img" aria-label="FormFactor GitHub Repository Banner">
+  <title>FormFactor — AI-Powered Product Engineering &amp; Manufacturing Platform</title>
+  <defs>
+    <pattern id="cad-grid" width="40" height="40" patternUnits="userSpaceOnUse">
+      <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#292E36" stroke-width="1" />
+    </pattern>
+  </defs>
+
+  <!-- Solid Graphite Canvas -->
+  <rect width="1280" height="640" fill="#171A1F" />
+  <rect width="1280" height="640" fill="url(#cad-grid)" />
+
+  <!-- Perimeter CAD Frame & Registration Marks -->
+  <rect x="32" y="32" width="1216" height="576" stroke="#292E36" stroke-width="2" />
+  <rect x="32" y="32" width="16" height="4" fill="#FF7139" />
+  <rect x="32" y="32" width="4" height="16" fill="#FF7139" />
+  <rect x="1232" y="604" width="16" height="4" fill="#FF7139" />
+  <rect x="1244" y="592" width="4" height="16" fill="#FF7139" />
+
+  <!-- Top Technical Strip -->
+  <rect x="32" y="32" width="1216" height="48" fill="#171A1F" stroke="#292E36" stroke-width="1" />
+  <rect x="56" y="51" width="10" height="10" fill="#FF7139" />
+  <text x="78" y="61" fill="#D8D9D5" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" letter-spacing="2">PARAMETRIC CAD · B-REP VALIDATION · MANUFACTURING READY</text>
+  <text x="1224" y="61" text-anchor="end" fill="#D8D9D5" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" letter-spacing="1.5">STEP · STL · 3MF · GLB · PY</text>
+
+  <!-- Left Brand Column -->
+  <g transform="translate(76 144)">
+    <!-- Axis Frame Mark (72x72) -->
+    <g transform="scale(1.125)">
+      <polygon points="6,6 22,6 22,10 10,10 10,22 6,22" fill="#D8D9D5" />
+      <polygon points="42,6 58,6 58,22 54,22 54,10 42,10" fill="#D8D9D5" />
+      <polygon points="54,42 58,42 58,58 42,58 42,54 54,54" fill="#D8D9D5" />
+      <polygon points="6,42 10,42 10,54 22,54 22,58 6,58" fill="#D8D9D5" />
+      <polygon points="17,17 47,17 47,24 25,24 25,30 39,30 39,37 25,37 25,47 17,47" fill="#F5F4F0" />
+      <rect x="37" y="39" width="10" height="8" fill="#FF7139" />
+    </g>
+    <text x="96" y="49" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="40" font-weight="800" letter-spacing="6">FORMFACTOR</text>
+  </g>
+
+  <!-- Headline & Promise -->
+  <text x="76" y="294" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="48" font-weight="800" letter-spacing="-0.8">Your ideas deserve</text>
+  <text x="76" y="352" fill="#F5F4F0" font-family="Manrope, Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="48" font-weight="800" letter-spacing="-0.8">to become real.</text>
+
+  <text x="76" y="406" fill="#D8D9D5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="400">Turn natural-language product ideas into real 3D designs,</text>
+  <text x="76" y="436" fill="#D8D9D5" font-family="Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="20" font-weight="400">editable engineering files, and verified manufacturing workflows.</text>
+
+  <!-- Core Promise Pill Bar -->
+  <g transform="translate(76 476)">
+    <rect x="0" y="0" width="132" height="36" fill="#FF7139" />
+    <text x="66" y="23" text-anchor="middle" fill="#171A1F" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" font-weight="700" letter-spacing="1.2">DESCRIBE IT</text>
+
+    <rect x="144" y="0" width="124" height="36" fill="#292E36" stroke="#D8D9D5" stroke-width="1" />
+    <text x="206" y="23" text-anchor="middle" fill="#F5F4F0" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" font-weight="600" letter-spacing="1.2">DESIGN IT</text>
+
+    <rect x="280" y="0" width="142" height="36" fill="#267A61" />
+    <text x="351" y="23" text-anchor="middle" fill="#F5F4F0" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" font-weight="600" letter-spacing="1.2">VALIDATE IT</text>
+
+    <rect x="434" y="0" width="166" height="36" fill="#292E36" stroke="#D8D9D5" stroke-width="1" />
+    <text x="517" y="23" text-anchor="middle" fill="#F5F4F0" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" font-weight="600" letter-spacing="1.2">MANUFACTURE IT</text>
+  </g>
+
+  <!-- Right Side: Orthographic CAD Viewport Panel -->
+  <g transform="translate(760 124)">
+    <rect width="456" height="432" fill="#171A1F" stroke="#292E36" stroke-width="2" />
+    <!-- Viewport Header -->
+    <rect width="456" height="36" fill="#292E36" />
+    <text x="16" y="23" fill="#F5F4F0" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="12" letter-spacing="1.2">VIEWPORT // ISO-01 // MM</text>
+    <rect x="358" y="8" width="84" height="20" fill="#267A61" />
+    <text x="400" y="22" text-anchor="middle" fill="#F5F4F0" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="11" font-weight="700">B-REP OK</text>
+
+    <!-- Engineering Diagram: Adjustable Desk Lamp Assembly -->
+    <!-- Ground Datum Grid Lines -->
+    <line x1="48" y1="320" x2="408" y2="320" stroke="#292E36" stroke-width="1.5" />
+    <line x1="228" y1="70" x2="228" y2="365" stroke="#292E36" stroke-width="1" stroke-dasharray="4 4" />
+
+    <!-- Selected Base Cylinder (Industrial Orange Selection Outline) -->
+    <ellipse cx="228" cy="316" rx="108" ry="26" fill="#292E36" stroke="#FF7139" stroke-width="2.5" />
+    <rect x="120" y="284" width="216" height="32" fill="#292E36" />
+    <line x1="120" y1="284" x2="120" y2="316" stroke="#FF7139" stroke-width="2.5" />
+    <line x1="336" y1="284" x2="336" y2="316" stroke="#FF7139" stroke-width="2.5" />
+    <ellipse cx="228" cy="284" rx="108" ry="26" fill="#1E232A" stroke="#FF7139" stroke-width="2.5" />
+
+    <!-- USB-C Port Cutout on Base -->
+    <rect x="268" y="302" width="24" height="8" fill="#171A1F" stroke="#FF7139" stroke-width="1.5" />
+
+    <!-- Lower Arm -->
+    <polygon points="216,282 238,282 184,174 166,182" fill="#D8D9D5" stroke="#171A1F" stroke-width="2" />
+    <!-- Hinge Joint 1 (Orange Active Pivot) -->
+    <circle cx="175" cy="178" r="14" fill="#171A1F" stroke="#FF7139" stroke-width="2.5" />
+    <circle cx="175" cy="178" r="5" fill="#FF7139" />
+
+    <!-- Upper Arm -->
+    <polygon points="182,168 308,128 314,144 188,184" fill="#F5F4F0" stroke="#171A1F" stroke-width="2" />
+    <!-- Hinge Joint 2 -->
+    <circle cx="311" cy="136" r="10" fill="#292E36" stroke="#D8D9D5" stroke-width="2" />
+    <!-- Lamp Head & Diffuser -->
+    <polygon points="292,118 378,136 368,166 282,148" fill="#F5F4F0" stroke="#171A1F" stroke-width="2" />
+    <polygon points="286,150 364,167 360,175 282,158" fill="#FF7139" />
+
+    <!-- Dimension Callout Lines -->
+    <line x1="120" y1="358" x2="336" y2="358" stroke="#FF7139" stroke-width="1.5" />
+    <line x1="120" y1="348" x2="120" y2="368" stroke="#FF7139" stroke-width="1.5" />
+    <line x1="336" y1="348" x2="336" y2="368" stroke="#FF7139" stroke-width="1.5" />
+    <rect x="172" y="346" width="112" height="24" fill="#171A1F" stroke="#FF7139" stroke-width="1.5" />
+    <text x="228" y="362" text-anchor="middle" fill="#FF7139" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="12" font-weight="600">Ø 140.0 mm</text>
+
+    <!-- Bottom Metadata Footer -->
+    <rect y="392" width="456" height="40" fill="#171A1F" stroke="#292E36" stroke-width="1" />
+    <text x="16" y="416" fill="#D8D9D5" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="11.5">PARTS: 5  |  WALL: 2.8mm  |  MAT: AL-6061</text>
+    <text x="440" y="416" text-anchor="end" fill="#267A61" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="11.5" font-weight="700">PASS</text>
+  </g>
+
+  <!-- Footer Stack Attribution -->
+  <text x="76" y="576" fill="#D8D9D5" font-family="'IBM Plex Mono', ui-monospace, Consolas, monospace" font-size="13" letter-spacing="1.5">AWS AMPLIFY GEN 3 · AMAZON BEDROCK · CADQUERY / OPENCASCADE · THREE.JS</text>
+</svg>
