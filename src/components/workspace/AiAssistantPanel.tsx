@@ -21,12 +21,18 @@ interface AiAssistantPanelProps {
   projectUnits: UnitSystem;
   projectProcess: ManufacturingProcess;
   onRunCadBuild: (overrideIr?: unknown) => Promise<void>;
+  onPersistMessage?: (msg: {
+    role: "user" | "assistant" | "system";
+    content: string;
+    modelId?: string | null;
+  }) => Promise<void>;
 }
 
 export function AiAssistantPanel({
   projectUnits,
   projectProcess,
   onRunCadBuild,
+  onPersistMessage,
 }: AiAssistantPanelProps) {
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const interpretation = useWorkspaceStore((s) => s.interpretation);
@@ -98,13 +104,12 @@ export function AiAssistantPanel({
     const text = promptInput.trim();
     if (!text || isBusy) return;
 
-    addMessage({
-      role: "user",
-      content:
-        cadIr && selectedComponentKey
-          ? `[Component: ${selectedComponentKey}] ${text}`
-          : text,
-    });
+    const userContent =
+      cadIr && selectedComponentKey
+        ? `[Component: ${selectedComponentKey}] ${text}`
+        : text;
+    addMessage({ role: "user", content: userContent });
+    void onPersistMessage?.({ role: "user", content: userContent });
     setPromptInput("");
 
     // If a CAD IR already exists, treat conversational input as component/assembly modification!
@@ -127,10 +132,16 @@ export function AiAssistantPanel({
         }
         setCadIr(data.cadIr, true);
         saveVersionSnapshot(`AI edit: ${text.slice(0, 60)}`);
+        const editMsg = `Updated CAD IR (${data.cadIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`;
         addMessage({
           role: "assistant",
           modelId: data.modelId,
-          content: `Updated CAD IR (${data.cadIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`,
+          content: editMsg,
+        });
+        void onPersistMessage?.({
+          role: "assistant",
+          modelId: data.modelId,
+          content: editMsg,
         });
         await onRunCadBuild(data.cadIr);
       } catch (err) {
@@ -179,6 +190,11 @@ export function AiAssistantPanel({
         modelId: modelTag,
         content: data.interpretation.assistant_reply,
       });
+      void onPersistMessage?.({
+        role: "assistant",
+        modelId: modelTag,
+        content: data.interpretation.assistant_reply,
+      });
 
       // Clear attached reference photo after analysis
       setRefImageName(null);
@@ -212,10 +228,16 @@ export function AiAssistantPanel({
       }
       setCadIr(data.cadIr, true);
       saveVersionSnapshot(`Initial CAD IR: ${data.cadIr.product_name}`);
+      const planMsg = `Compiled validated CAD IR v${data.cadIr.schema_version} with ${data.cadIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`;
       addMessage({
         role: "assistant",
         modelId: data.modelId,
-        content: `Compiled validated CAD IR v${data.cadIr.schema_version} with ${data.cadIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`,
+        content: planMsg,
+      });
+      void onPersistMessage?.({
+        role: "assistant",
+        modelId: data.modelId,
+        content: planMsg,
       });
       await onRunCadBuild(data.cadIr);
     } catch (err) {

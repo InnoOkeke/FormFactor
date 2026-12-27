@@ -54,6 +54,7 @@ export function EngineeringPropertiesPanel({
   const [tab, setTab] = useState<RightTab>("inspect");
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
+  const [exportScope, setExportScope] = useState<"assembly" | "selected">("assembly");
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const selectedKey = useWorkspaceStore((s) => s.selectedComponentKey);
@@ -580,6 +581,25 @@ export function EngineeringPropertiesPanel({
               </div>
               <div className="space-y-1">
                 <label className="block text-[10px] font-tech text-[var(--text-muted)]">
+                  EXPORT SCOPE
+                </label>
+                <select
+                  value={exportScope}
+                  onChange={(e) =>
+                    setExportScope(e.target.value as "assembly" | "selected")
+                  }
+                  className="w-full px-2 py-1.5 font-tech text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
+                >
+                  <option value="assembly">
+                    Entire Assembly ({cadIr?.components.length ?? 0} component(s))
+                  </option>
+                  <option value="selected" disabled={!selectedComp}>
+                    Selected Component{selectedComp ? `: ${selectedComp.component_key}` : " (none selected)"}
+                  </option>
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label className="block text-[10px] font-tech text-[var(--text-muted)]">
                   STL / GLB MESH LINEAR TOLERANCE (MM)
                 </label>
                 <select
@@ -604,10 +624,22 @@ export function EngineeringPropertiesPanel({
               {cadIr && (
                 <button
                   type="button"
-                  onClick={() => onRunCadBuild()}
+                  onClick={() => {
+                    if (exportScope === "selected" && selectedComp) {
+                      onRunCadBuild({
+                        ...cadIr,
+                        product_name: `${cadIr.product_name}_${selectedComp.component_key}`,
+                        components: [selectedComp],
+                      });
+                    } else {
+                      onRunCadBuild();
+                    }
+                  }}
                   className="w-full py-2 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] cursor-pointer"
                 >
-                  Generate Fresh Engineering Exports
+                  {exportScope === "selected" && selectedComp
+                    ? `Export Component (${selectedComp.component_key})`
+                    : "Generate Assembly Engineering Exports"}
                 </button>
               )}
             </div>

@@ -29,6 +29,7 @@ export default function ProjectWorkspacePage() {
 
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [designId, setDesignId] = useState<string | null>(null);
+  const [conversationId, setConversationId] = useState<string | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [savingNotice, setSavingNotice] = useState<string | null>(null);
   const [mobilePane, setMobilePane] = useState<MobilePane>("viewport");
@@ -89,12 +90,48 @@ export default function ProjectWorkspacePage() {
         const existingDesign = designs?.[0] as { id: string } | undefined;
         if (existingDesign) {
           if (active) setDesignId(existingDesign.id);
-          const { data: latestVersions } = await backend
-            .from("design_versions")
-            .select("*")
-            .eq("design_id", existingDesign.id)
-            .order("version_number", { ascending: false })
-            .limit(10);
+          const [{ data: latestVersions }, { data: convRows }] = await Promise.all([
+            backend
+              .from("design_versions")
+              .select("*")
+              .eq("design_id", existingDesign.id)
+              .order("version_number", { ascending: false })
+              .limit(10),
+            backend
+              .from("conversations")
+              .select("id")
+              .eq("design_id", existingDesign.id)
+              .order("created_at", { ascending: true })
+              .limit(1),
+          ]);
+
+          const existingConv = convRows?.[0] as { id: string } | undefined;
+          if (existingConv && active) {
+            setConversationId(existingConv.id);
+            const { data: msgRows } = await backend
+              .from("conversation_messages")
+              .select("id, role, content, model_id, created_at")
+              .eq("conversation_id", existingConv.id)
+              .order("created_at", { ascending: true })
+              .limit(100);
+            if (active && msgRows && msgRows.length > 0) {
+              useWorkspaceStore.setState({
+                messages: (msgRows as Array<{
+                  id: string;
+                  role: "user" | "assistant" | "system";
+                  content: string;
+                  model_id: string | null;
+                  created_at: string;
+                }>).map((m) => ({
+                  id: m.id,
+                  role: m.role,
+                  content: m.content,
+                  modelId: m.model_id,
+                  timestamp: m.created_at,
+                })),
+              });
+            }
+          }
 
           if (active && latestVersions && latestVersions.length > 0) {
             const newest = latestVersions[0] as {
@@ -177,6 +214,61 @@ export default function ProjectWorkspacePage() {
     };
   }, [projectId, resetWorkspace, router, setCadIr]);
 
+  const ensureDesignAndConversation = useCallback(async () => {
+    if (!isBackendConfigured() || !project) return { designId: null, conversationId: null };
+    const backend = getBackendClient();
+    let dId = designId;
+    if (!dId) {
+      const state = useWorkspaceStore.getState();
+      const { data: createdDesign } = await backend
+        .from("designs")
+        .insert({
+          project_id: project.id,
+          name: state.cadIr?.product_name || project.name,
+          category: state.cadIr?.category || null,
+        })
+        .select("id")
+        .single();
+      dId = (createdDesign as { id: string } | null)?.id ?? null;
+      if (dId) setDesignId(dId);
+    }
+    let cId = conversationId;
+    if (dId && !cId) {
+      const { data: createdConv } = await backend
+        .from("conversations")
+        .insert({ design_id: dId, title: project.name })
+        .select("id")
+        .single();
+      cId = (createdConv as { id: string } | null)?.id ?? null;
+      if (cId) setConversationId(cId);
+    }
+    return { designId: dId, conversationId: cId };
+  }, [conversationId, designId, project]);
+
+  const handlePersistMessage = useCallback(
+    async (msg: {
+      role: "user" | "assistant" | "system";
+      content: string;
+      modelId?: string | null;
+    }) => {
+      if (!isBackendConfigured() || !project) return;
+      try {
+        const { conversationId: cId } = await ensureDesignAndConversation();
+        if (!cId) return;
+        const backend = getBackendClient();
+        await backend.from("conversation_messages").insert({
+          conversation_id: cId,
+          role: msg.role,
+          content: msg.content,
+          model_id: msg.modelId ?? null,
+        });
+      } catch {
+        // Non-blocking persistence: never interrupt interactive design flow
+      }
+    },
+    [ensureDesignAndConversation, project]
+  );
+
   const persistVersionToPostgres = useCallback(
     async (summary?: string) => {
       const state = useWorkspaceStore.getState();
@@ -235,6 +327,29 @@ export default function ProjectWorkspacePage() {
           .from("designs")
           .update({ active_version_id: versionId, updated_at: new Date().toISOString() })
           .eq("id", targetDesignId);
+
+        if (state.cadIr.components.length > 0) {
+          const componentRows = state.cadIr.components.map((comp) => {
+            const metrics = state.builtComponents.find(
+              (b) => b.stable_component_key === comp.component_key
+            );
+            return {
+              design_version_id: versionId,
+              stable_component_key: comp.component_key,
+              name: comp.name,
+              material_code: comp.material_code,
+              parameters: {
+                transform: comp.transform,
+                parameters: comp.parameters,
+                operations: comp.operations,
+              },
+              dimensions_mm: metrics?.dimensions_mm ?? null,
+              volume_cm3: metrics?.volume_cm3 ?? null,
+              mass_g: metrics?.mass_g ?? null,
+            };
+          });
+          await backend.from("components").insert(componentRows);
+        }
 
         if (state.validationReport) {
           await backend.from("validation_reports").insert({
@@ -296,13 +411,45 @@ export default function ProjectWorkspacePage() {
       if (!targetIr) return;
 
       setJobStatus("generating", null);
+
+      let persistedJobId: string | null = null;
+      let resolvedDesignId = designId;
+      if (isBackendConfigured() && project) {
+        try {
+          const ids = await ensureDesignAndConversation();
+          resolvedDesignId = ids.designId;
+          if (resolvedDesignId) {
+            const backend = getBackendClient();
+            const { data: jobRow } = await backend
+              .from("cad_jobs")
+              .insert({
+                design_id: resolvedDesignId,
+                job_type: "generate",
+                status: "generating",
+                started_at: new Date().toISOString(),
+                input_payload: {
+                  product_name: targetIr.product_name,
+                  components: targetIr.components.length,
+                  stl_tolerance: stlTolerance,
+                  include_dxf: includeDxf,
+                },
+              })
+              .select("id")
+              .single();
+            persistedJobId = (jobRow as { id: string } | null)?.id ?? null;
+          }
+        } catch {
+          // Proceed with CAD build even if job telemetry insert fails
+        }
+      }
+
       try {
         const res = await fetch("/api/cad/generate", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             cadIr: targetIr,
-            designId: designId ?? undefined,
+            designId: resolvedDesignId ?? undefined,
             versionNumber: activeVersionNumber,
             stlTolerance,
             includeDxf,
@@ -327,26 +474,89 @@ export default function ProjectWorkspacePage() {
           correctionHistory: data.correctionHistory ?? [],
         });
 
-        addMessage({
-          role: "assistant",
-          content: `OpenCascade build completed (${data.files?.length ?? 0} export artifacts). Validation: ${data.validationReport?.summary ?? "completed"}.`,
-        });
+        if (persistedJobId && isBackendConfigured()) {
+          const backend = getBackendClient();
+          await backend
+            .from("cad_jobs")
+            .update({
+              status: "completed",
+              completed_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+              result_summary: {
+                step_roundtrip_verified: Boolean(data.stepRoundtripVerified),
+                overall_validation: data.validationReport?.overall_status ?? null,
+                file_count: data.files?.length ?? 0,
+              },
+            })
+            .eq("id", persistedJobId);
+        }
+
+        const doneMsg = `OpenCascade build completed (${data.files?.length ?? 0} export artifacts). Validation: ${data.validationReport?.summary ?? "completed"}.`;
+        addMessage({ role: "assistant", content: doneMsg });
+        void handlePersistMessage({ role: "assistant", content: doneMsg });
       } catch (err) {
         const msg = err instanceof Error ? err.message : "CAD worker error.";
         setJobStatus("failed", msg);
         addMessage({ role: "system", content: msg });
+        if (persistedJobId && isBackendConfigured()) {
+          const backend = getBackendClient();
+          await backend
+            .from("cad_jobs")
+            .update({
+              status: "failed",
+              error_message: msg,
+              completed_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            })
+            .eq("id", persistedJobId);
+        }
       }
     },
     [
       activeVersionNumber,
       addMessage,
       designId,
+      ensureDesignAndConversation,
+      handlePersistMessage,
       includeDxf,
+      project,
       setBuildOutput,
       setJobStatus,
       stlTolerance,
     ]
   );
+
+  // Professional CAD Studio Keyboard Shortcuts (Ctrl+Z, Ctrl+Shift+Z / Ctrl+Y, Ctrl+S, Escape)
+  useEffect(() => {
+    function onKeyDown(e: KeyboardEvent) {
+      const target = e.target as HTMLElement | null;
+      const inEditable =
+        target?.tagName === "INPUT" ||
+        target?.tagName === "TEXTAREA" ||
+        target?.tagName === "SELECT" ||
+        target?.isContentEditable;
+      if (inEditable) return;
+
+      const mod = e.ctrlKey || e.metaKey;
+      if (mod && e.key.toLowerCase() === "z" && !e.shiftKey) {
+        e.preventDefault();
+        undo();
+      } else if ((mod && e.shiftKey && e.key.toLowerCase() === "z") || (mod && e.key.toLowerCase() === "y")) {
+        e.preventDefault();
+        redo();
+      } else if (mod && e.key.toLowerCase() === "s") {
+        e.preventDefault();
+        void persistVersionToPostgres();
+      } else if (e.key === "Escape") {
+        useWorkspaceStore.setState({
+          selectedComponentKey: null,
+          isolatedComponentKey: null,
+        });
+      }
+    }
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [persistVersionToPostgres, redo, undo]);
 
   if (loadingProject) {
     return (
@@ -444,6 +654,7 @@ export default function ProjectWorkspacePage() {
             projectUnits={project?.default_units ?? "mm"}
             projectProcess={project?.default_process ?? "fdm"}
             onRunCadBuild={handleRunCadBuild}
+            onPersistMessage={handlePersistMessage}
           />
         </div>
 
