@@ -1,6 +1,5 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerSession } from "@/lib/amplify-server";
 import {
   generateCadPlan,
   modifyCadIr,
@@ -9,6 +8,10 @@ import {
   CadIrDocumentSchema,
   ProductInterpretationSchema,
 } from "@/lib/cad-ir/schema";
+import {
+  guardApiRequest,
+  logStructuredEvent,
+} from "@/lib/security/api-guard";
 
 const PlanRequestSchema = z.discriminatedUnion("mode", [
   z.object({
@@ -27,43 +30,67 @@ const PlanRequestSchema = z.discriminatedUnion("mode", [
 ]);
 
 export async function POST(request: Request) {
-  try {
-    const authState = await getServerSession();
-    if (authState.configured && !authState.user) {
-      return NextResponse.json(
-        { error: "Authentication required." },
-        { status: 401 }
-      );
-    }
+  const startedAt = Date.now();
+  const guard = await guardApiRequest(request, {
+    bucket: "ai:plan",
+    limit: 15,
+    windowMs: 60_000,
+  });
+  if (!guard.ok) return guard.response;
 
+  try {
     const body = await request.json();
     const parsed = PlanRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid CAD plan request.", details: parsed.error.flatten() },
-        { status: 400 }
+        {
+          error: "Invalid CAD plan request.",
+          details: parsed.error.flatten(),
+          requestId: guard.requestId,
+        },
+        { status: 400, headers: guard.headers }
       );
     }
 
-    if (parsed.data.mode === "generate") {
-      const { cadIr, modelId } = await generateCadPlan({
-        specification: parsed.data.specification,
-        approvedAssumptions: parsed.data.approvedAssumptions,
-        userAnswers: parsed.data.userAnswers,
-        profileCode: parsed.data.profileCode,
-      });
-      return NextResponse.json({ cadIr, modelId });
-    }
+    const result =
+      parsed.data.mode === "generate"
+        ? await generateCadPlan({
+            specification: parsed.data.specification,
+            approvedAssumptions: parsed.data.approvedAssumptions,
+            userAnswers: parsed.data.userAnswers,
+            profileCode: parsed.data.profileCode,
+          })
+        : await modifyCadIr({
+            currentCadIr: parsed.data.currentCadIr,
+            instruction: parsed.data.instruction,
+            selectedComponentKey: parsed.data.selectedComponentKey,
+          });
 
-    const { cadIr, modelId } = await modifyCadIr({
-      currentCadIr: parsed.data.currentCadIr,
-      instruction: parsed.data.instruction,
-      selectedComponentKey: parsed.data.selectedComponentKey,
+    logStructuredEvent("info", "ai.plan.succeeded", {
+      requestId: guard.requestId,
+      userId: guard.userId,
+      mode: parsed.data.mode,
+      modelId: result.modelId,
+      components: result.cadIr.components.length,
+      durationMs: Date.now() - startedAt,
     });
-    return NextResponse.json({ cadIr, modelId });
+
+    return NextResponse.json(
+      { ...result, requestId: guard.requestId },
+      { headers: guard.headers }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to generate CAD plan.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logStructuredEvent("error", "ai.plan.failed", {
+      requestId: guard.requestId,
+      userId: guard.userId,
+      durationMs: Date.now() - startedAt,
+      error: message,
+    });
+    return NextResponse.json(
+      { error: message, requestId: guard.requestId },
+      { status: 500, headers: guard.headers }
+    );
   }
 }

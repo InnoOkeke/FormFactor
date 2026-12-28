@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerSession } from "@/lib/amplify-server";
 import {
   analyzeReferenceImage,
   interpretProductIntent,
 } from "@/lib/ai/bedrock-orchestrator";
+import {
+  guardApiRequest,
+  logStructuredEvent,
+} from "@/lib/security/api-guard";
 
 const InterpretRequestSchema = z.object({
   description: z.string().min(4).max(4000),
@@ -28,21 +31,25 @@ const InterpretRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  try {
-    const authState = await getServerSession();
-    if (authState.configured && !authState.user) {
-      return NextResponse.json(
-        { error: "Authentication required." },
-        { status: 401 }
-      );
-    }
+  const startedAt = Date.now();
+  const guard = await guardApiRequest(request, {
+    bucket: "ai:interpret",
+    limit: 20,
+    windowMs: 60_000,
+  });
+  if (!guard.ok) return guard.response;
 
+  try {
     const body = await request.json();
     const parsed = InterpretRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid request payload.", details: parsed.error.flatten() },
-        { status: 400 }
+        {
+          error: "Invalid request payload.",
+          details: parsed.error.flatten(),
+          requestId: guard.requestId,
+        },
+        { status: 400, headers: guard.headers }
       );
     }
 
@@ -53,8 +60,8 @@ export async function POST(request: Request) {
       const imageBytes = Buffer.from(parsed.data.referenceImageBase64, "base64");
       if (imageBytes.byteLength > 5 * 1024 * 1024) {
         return NextResponse.json(
-          { error: "Reference image exceeds 5 MB limit." },
-          { status: 413 }
+          { error: "Reference image exceeds 5 MB limit.", requestId: guard.requestId },
+          { status: 413, headers: guard.headers }
         );
       }
       const vision = await analyzeReferenceImage({
@@ -74,15 +81,36 @@ export async function POST(request: Request) {
       referenceImageAnalysis,
     });
 
-    return NextResponse.json({
-      interpretation,
+    logStructuredEvent("info", "ai.interpret.succeeded", {
+      requestId: guard.requestId,
+      userId: guard.userId,
       modelId,
       visionModelId: visionModelId ?? null,
-      referenceImageAnalysis: referenceImageAnalysis ?? null,
+      durationMs: Date.now() - startedAt,
     });
+
+    return NextResponse.json(
+      {
+        interpretation,
+        modelId,
+        visionModelId: visionModelId ?? null,
+        referenceImageAnalysis: referenceImageAnalysis ?? null,
+        requestId: guard.requestId,
+      },
+      { headers: guard.headers }
+    );
   } catch (err) {
     const message =
       err instanceof Error ? err.message : "Failed to interpret product intent.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logStructuredEvent("error", "ai.interpret.failed", {
+      requestId: guard.requestId,
+      userId: guard.userId,
+      durationMs: Date.now() - startedAt,
+      error: message,
+    });
+    return NextResponse.json(
+      { error: message, requestId: guard.requestId },
+      { status: 500, headers: guard.headers }
+    );
   }
 }

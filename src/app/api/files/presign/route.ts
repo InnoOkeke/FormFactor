@@ -2,7 +2,11 @@ import { NextResponse } from "next/server";
 import { GetObjectCommand } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { z } from "zod";
-import { getS3Client, getServerSession } from "@/lib/amplify-server";
+import { getS3Client } from "@/lib/amplify-server";
+import {
+  guardApiRequest,
+  logStructuredEvent,
+} from "@/lib/security/api-guard";
 
 const PresignRequestSchema = z.object({
   s3Key: z
@@ -14,30 +18,40 @@ const PresignRequestSchema = z.object({
 });
 
 export async function POST(request: Request) {
-  try {
-    const authState = await getServerSession();
-    if (!authState.user) {
-      return NextResponse.json(
-        { error: "Authentication required to download engineering files." },
-        { status: 401 }
-      );
-    }
+  const guard = await guardApiRequest(request, {
+    bucket: "files:presign",
+    limit: 60,
+    windowMs: 60_000,
+  });
+  if (!guard.ok) return guard.response;
 
+  try {
     const body = await request.json();
     const parsed = PresignRequestSchema.safeParse(body);
     if (!parsed.success) {
       return NextResponse.json(
-        { error: "Invalid download request.", details: parsed.error.flatten() },
-        { status: 400 }
+        {
+          error: "Invalid download request.",
+          details: parsed.error.flatten(),
+          requestId: guard.requestId,
+        },
+        { status: 400, headers: guard.headers }
       );
     }
 
     // Strict tenant isolation: users may only presign objects under their own owner prefix.
-    const expectedPrefix = `users/${authState.user.id}/`;
+    const expectedPrefix = `users/${guard.userId}/`;
     if (!parsed.data.s3Key.startsWith(expectedPrefix)) {
+      logStructuredEvent("warn", "files.presign.forbidden_prefix", {
+        requestId: guard.requestId,
+        userId: guard.userId,
+      });
       return NextResponse.json(
-        { error: "Forbidden: engineering file does not belong to your account." },
-        { status: 403 }
+        {
+          error: "Forbidden: engineering file does not belong to your account.",
+          requestId: guard.requestId,
+        },
+        { status: 403, headers: guard.headers }
       );
     }
 
@@ -48,14 +62,24 @@ export async function POST(request: Request) {
       ResponseContentDisposition: `attachment; filename="${parsed.data.filename.replace(/["\\]/g, "_")}"`,
     });
 
-    // Short-lived 5-minute presigned URL per security specification.
     const url = await getSignedUrl(client, command, { expiresIn: 300 });
-    return NextResponse.json({ url, expiresInSeconds: 300 });
+    return NextResponse.json(
+      { url, expiresInSeconds: 300, requestId: guard.requestId },
+      { headers: guard.headers }
+    );
   } catch (err) {
     const message =
       err instanceof Error
         ? err.message
         : "Failed to generate secure download link.";
-    return NextResponse.json({ error: message }, { status: 500 });
+    logStructuredEvent("error", "files.presign.error", {
+      requestId: guard.requestId,
+      userId: guard.userId,
+      error: message,
+    });
+    return NextResponse.json(
+      { error: message, requestId: guard.requestId },
+      { status: 500, headers: guard.headers }
+    );
   }
 }
