@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useRef, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   Check,
@@ -18,6 +18,8 @@ import type { ManufacturingProcess, UnitSystem } from "@/lib/database.types";
 import { useWorkspaceStore } from "@/store/workspace-store";
 
 interface AiAssistantPanelProps {
+  projectName?: string;
+  projectDescription?: string | null;
   projectUnits: UnitSystem;
   projectProcess: ManufacturingProcess;
   onRunCadBuild: (overrideIr?: unknown) => Promise<void>;
@@ -29,6 +31,8 @@ interface AiAssistantPanelProps {
 }
 
 export function AiAssistantPanel({
+  projectName,
+  projectDescription,
   projectUnits,
   projectProcess,
   onRunCadBuild,
@@ -52,7 +56,9 @@ export function AiAssistantPanel({
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
   const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
 
-  const [promptInput, setPromptInput] = useState("");
+  const initialDraft = (projectDescription || "").trim();
+  const [promptInput, setPromptInput] = useState(initialDraft);
+  const prefilledRef = useRef(Boolean(initialDraft));
   const [units, setUnits] = useState<UnitSystem>(projectUnits);
   const [profileCode, setProfileCode] = useState<string>(
     projectProcess === "sla"
@@ -61,6 +67,26 @@ export function AiAssistantPanel({
         ? "cnc_3axis_framework"
         : "fdm_large_300"
   );
+
+  // Auto-populate prompt & engineering defaults when project loads on a fresh workspace
+  useEffect(() => {
+    setUnits(projectUnits);
+    setProfileCode(
+      projectProcess === "sla"
+        ? "sla_desktop_145"
+        : projectProcess === "cnc"
+          ? "cnc_3axis_framework"
+          : "fdm_large_300"
+    );
+  }, [projectUnits, projectProcess]);
+
+  useEffect(() => {
+    const desc = (projectDescription || "").trim();
+    if (!prefilledRef.current && desc && messages.length === 0 && !cadIr) {
+      setPromptInput(desc);
+      prefilledRef.current = true;
+    }
+  }, [projectDescription, messages.length, cadIr]);
   const [refImageName, setRefImageName] = useState<string | null>(null);
   const [refImageBase64, setRefImageBase64] = useState<string | null>(null);
   const [refImageMime, setRefImageMime] = useState<
@@ -323,11 +349,25 @@ export function AiAssistantPanel({
             <div className="text-xs font-tech text-[#FF7139] font-semibold">
               STAGE 1 // DESCRIBE YOUR PRODUCT
             </div>
-            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-              Describe what you want to build in plain language—dimensions, materials, ports,
-              joints, or detachability. You can also attach a reference photo (analyzed via
-              Amazon Bedrock Nova Pro).
-            </p>
+            {projectDescription ? (
+              <div className="p-2.5 border border-[#FF7139] bg-[var(--bg-surface)] text-xs space-y-1">
+                <div className="font-tech text-[10px] text-[#FF7139] font-semibold">
+                  LOADED FROM PROJECT BRIEF{projectName ? ` (${projectName})` : ""}
+                </div>
+                <p className="text-[var(--text-primary)] leading-relaxed">
+                  {projectDescription}
+                </p>
+                <p className="text-[11px] text-[var(--text-muted)]">
+                  Pre-filled in the prompt box below — click <strong>Analyze Idea</strong> or refine it first.
+                </p>
+              </div>
+            ) : (
+              <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+                Describe what you want to build in plain language—dimensions, materials, ports,
+                joints, or detachability. You can also attach a reference photo (analyzed via
+                Amazon Bedrock Nova Pro).
+              </p>
+            )}
             <button
               type="button"
               onClick={() =>

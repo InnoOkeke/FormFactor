@@ -135,7 +135,7 @@ export default function DashboardPage() {
     setError(null);
     try {
       const backend = getBackendClient();
-      const { error: insertErr } = await backend
+      const { data: createdProject, error: insertErr } = await backend
         .from("projects")
         .insert({
           name: newName.trim(),
@@ -146,20 +146,21 @@ export default function DashboardPage() {
         })
         .select()
         .single();
-      if (insertErr) {
-        setError(`Could not create project: ${insertErr.message}`);
+      if (insertErr || !createdProject) {
+        setError(`Could not create project: ${insertErr?.message || "Unknown error"}`);
         return;
       }
       await backend.from("audit_logs").insert({
         action: "project.created",
         resource_type: "project",
+        resource_id: (createdProject as ProjectRecord).id,
         metadata: { name: newName.trim(), folder: newFolder.trim() || null },
       });
       setNewName("");
       setNewFolder("");
       setNewDescription("");
       setShowCreate(false);
-      await loadProjects();
+      router.push(`/projects/${(createdProject as ProjectRecord).id}`);
     } finally {
       setCreating(false);
     }

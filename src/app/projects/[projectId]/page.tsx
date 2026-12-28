@@ -651,6 +651,8 @@ export default function ProjectWorkspacePage() {
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[330px_1fr_340px]">
         <div className={`${mobilePane === "assistant" ? "block" : "hidden"} lg:block min-h-0 h-full`}>
           <AiAssistantPanel
+            projectName={project?.name}
+            projectDescription={project?.description}
             projectUnits={project?.default_units ?? "mm"}
             projectProcess={project?.default_process ?? "fdm"}
             onRunCadBuild={handleRunCadBuild}
