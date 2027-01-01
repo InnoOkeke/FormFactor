@@ -232,9 +232,11 @@ function RealGlbAssembly({
   const renderMode = useWorkspaceStore((s) => s.renderMode);
   const selectComponent = useWorkspaceStore((s) => s.selectComponent);
 
-  const componentMaterials = useMemo(() => {
-    const map = new Map<string, string>();
-    cadIr?.components.forEach((c) => map.set(c.component_key, c.material_code));
+  const componentStyles = useMemo(() => {
+    const map = new Map<string, { materialCode: string; colorHex: string }>();
+    cadIr?.components.forEach((c) =>
+      map.set(c.component_key, { materialCode: c.material_code, colorHex: c.color_hex })
+    );
     return map;
   }, [cadIr]);
 
@@ -260,7 +262,9 @@ function RealGlbAssembly({
         const isSelected = selectedKey === item.name;
         const isHidden = isolatedKey !== null && isolatedKey !== item.name;
         if (isHidden) return null;
-        const pbr = materialPbrProps(componentMaterials.get(item.name) ?? "pla");
+        const style = componentStyles.get(item.name);
+        const pbr = materialPbrProps(style?.materialCode ?? "pla");
+        const meshColor = style?.colorHex ?? item.color;
 
         return (
           <mesh
@@ -274,7 +278,7 @@ function RealGlbAssembly({
             }}
           >
             <meshStandardMaterial
-              color={item.color}
+              color={meshColor}
               metalness={pbr.metalness}
               roughness={pbr.roughness}
               transparent={pbr.transparent}

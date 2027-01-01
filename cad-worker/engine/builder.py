@@ -323,6 +323,7 @@ def _apply_operation(
         )
 
     if op.op in ("cut_box", "union_box"):
+        prev_solids = len(part.solids().vals())
         tool = cq.Workplane("XY").box(
             op.width_mm, op.depth_mm, op.height_mm, centered=(True, True, True)
         )
@@ -335,9 +336,15 @@ def _apply_operation(
                 f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
                 f"Adjust cut dimensions or offset_mm so it does not consume the entire part."
             )
+        if op.op == "cut_box" and prev_solids == 1 and len(result.solids().vals()) > 1:
+            raise ValueError(
+                f"Boolean 'cut_box' on component '{component_key}' sliced the component into {len(result.solids().vals())} disconnected floating pieces. "
+                f"Reduce cut dimensions or adjust offset_mm so the solid stays intact."
+            )
         return result
 
     if op.op in ("cut_cylinder", "union_cylinder"):
+        prev_solids = len(part.solids().vals())
         plane = _axis_plane(op.axis)
         tool = cq.Workplane(plane).circle(op.radius_mm).extrude(op.height_mm / 2.0, both=True)
         tool = _apply_rotation(tool, op.rotation_deg)
@@ -348,6 +355,11 @@ def _apply_operation(
             raise ValueError(
                 f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
                 f"Adjust cut radius/height or offset_mm so it does not consume the entire part."
+            )
+        if op.op == "cut_cylinder" and prev_solids == 1 and len(result.solids().vals()) > 1:
+            raise ValueError(
+                f"Boolean 'cut_cylinder' on component '{component_key}' sliced the component into {len(result.solids().vals())} disconnected floating pieces. "
+                f"Make the cut shallower or narrower (e.g., recessed pockets on each side instead of cutting all the way through) so the solid remains one piece."
             )
         return result
 
@@ -487,7 +499,16 @@ def _workplane_to_trimesh(
     r = int(color_hex[1:3], 16)
     g = int(color_hex[3:5], 16)
     b = int(color_hex[5:7], 16)
-    mesh.visual.face_colors = np.tile(np.array([r, g, b, 255], dtype=np.uint8), (len(mesh.faces), 1))
+    try:
+        pbr_mat = trimesh.visual.material.PBRMaterial(
+            name=component_key,
+            baseColorFactor=[r, g, b, 255],
+            metallicFactor=0.15,
+            roughnessFactor=0.5,
+        )
+        mesh.visual = trimesh.visual.TextureVisuals(material=pbr_mat)
+    except Exception:
+        mesh.visual.face_colors = np.tile(np.array([r, g, b, 255], dtype=np.uint8), (len(mesh.faces), 1))
     return mesh
 
 

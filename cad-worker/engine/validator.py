@@ -248,6 +248,50 @@ def validate_build(build: BuildResult) -> dict[str, Any]:
         }
     )
 
+    # 5b. Assembly Connectivity / Floating Detached Component Detection
+    detached: list[tuple[str, float]] = []
+    if len(build.components) > 1:
+        for i, a in enumerate(build.components):
+            min_gap = float("inf")
+            for j, b in enumerate(build.components):
+                if i == j:
+                    continue
+                dx = max(0.0, a.bbox_min_mm[0] - b.bbox_max_mm[0], b.bbox_min_mm[0] - a.bbox_max_mm[0])
+                dy = max(0.0, a.bbox_min_mm[1] - b.bbox_max_mm[1], b.bbox_min_mm[1] - a.bbox_max_mm[1])
+                dz = max(0.0, a.bbox_min_mm[2] - b.bbox_max_mm[2], b.bbox_min_mm[2] - a.bbox_max_mm[2])
+                gap = (dx * dx + dy * dy + dz * dz) ** 0.5
+                if gap < min_gap:
+                    min_gap = gap
+            if min_gap > 4.0:
+                detached.append((a.component.component_key, round(min_gap, 1)))
+
+        checks.append(
+            {
+                "check_id": "assembly_connectivity",
+                "name": "Assembly Connectivity (No Floating Parts)",
+                "status": "failed" if detached else "passed",
+                "actual_measurement": (
+                    f"{len(detached)} detached floating part(s), max gap {max(d[1] for d in detached):.1f} mm"
+                    if detached
+                    else f"All {len(build.components)} components physically connected"
+                ),
+                "required_threshold": "<= 4.0 mm gap to nearest mating component",
+                "severity": "critical",
+                "affected_component": detached[0][0] if detached else None,
+                "explanation": (
+                    "Floating disconnected components detected: "
+                    + "; ".join(f"{k} ({g} mm gap)" for k, g in detached)
+                    if detached
+                    else "Every component connects or sits within assembly clearance of its neighbors."
+                ),
+                "recommended_correction": (
+                    "Move floating components into contact with their parent body or add structural pylons/brackets connecting them."
+                    if detached
+                    else None
+                ),
+            }
+        )
+
     # 6. Minimum Wall Thickness Estimation (Ray-Cast Sampling)
     min_wall_found: float | None = None
     thin_component: str | None = None
