@@ -8,6 +8,7 @@ import {
   ImagePlus,
   Loader2,
   Play,
+  RotateCcw,
   Send,
   Sparkles,
   Wrench,
@@ -16,6 +17,20 @@ import {
 import { MANUFACTURING_PROFILES } from "@/lib/materials-catalog";
 import type { ManufacturingProcess, UnitSystem } from "@/lib/database.types";
 import { useWorkspaceStore } from "@/store/workspace-store";
+
+async function safeReadJson(res: Response): Promise<Record<string, unknown>> {
+  const text = await res.text();
+  try {
+    return JSON.parse(text) as Record<string, unknown>;
+  } catch {
+    if (res.status === 504 || res.status === 502 || text.toLowerCase().includes("gateway timeout")) {
+      throw new Error(
+        "The request timed out at the cloud gateway. Please retry — the AI/CAD runtime is now warm."
+      );
+    }
+    throw new Error(`Unexpected server response (HTTP ${res.status}): ${text.slice(0, 160)}`);
+  }
+}
 
 interface AiAssistantPanelProps {
   projectName?: string;
@@ -27,7 +42,9 @@ interface AiAssistantPanelProps {
     role: "user" | "assistant" | "system";
     content: string;
     modelId?: string | null;
+    structuredData?: Record<string, unknown> | null;
   }) => Promise<void>;
+  onResetChat?: () => Promise<void>;
 }
 
 export function AiAssistantPanel({
@@ -37,6 +54,7 @@ export function AiAssistantPanel({
   projectProcess,
   onRunCadBuild,
   onPersistMessage,
+  onResetChat,
 }: AiAssistantPanelProps) {
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const interpretation = useWorkspaceStore((s) => s.interpretation);
@@ -152,24 +170,26 @@ export function AiAssistantPanel({
             selectedComponentKey,
           }),
         });
-        const data = await res.json();
+        const data = await safeReadJson(res);
         if (!res.ok) {
-          throw new Error(data.error || `Modification failed (HTTP ${res.status})`);
+          throw new Error(String(data.error || `Modification failed (HTTP ${res.status})`));
         }
-        setCadIr(data.cadIr, true);
+        const nextIr = data.cadIr as NonNullable<typeof cadIr>;
+        const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
+        setCadIr(nextIr, true);
         saveVersionSnapshot(`AI edit: ${text.slice(0, 60)}`);
-        const editMsg = `Updated CAD IR (${data.cadIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`;
+        const editMsg = `Updated CAD IR (${nextIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`;
         addMessage({
           role: "assistant",
-          modelId: data.modelId,
+          modelId: nextModelId,
           content: editMsg,
         });
         void onPersistMessage?.({
           role: "assistant",
-          modelId: data.modelId,
+          modelId: nextModelId,
           content: editMsg,
         });
-        await onRunCadBuild(data.cadIr);
+        await onRunCadBuild(nextIr);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "Failed to modify CAD design.";
         setJobStatus("failed", msg);
@@ -196,30 +216,40 @@ export function AiAssistantPanel({
           referenceImageMimeType: refImageMime ?? undefined,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok) {
-        throw new Error(data.error || `Interpretation failed (HTTP ${res.status})`);
+        throw new Error(String(data.error || `Interpretation failed (HTTP ${res.status})`));
       }
 
-      setInterpretation(data.interpretation, data.referenceImageAnalysis);
+      const nextInterpretation = data.interpretation as NonNullable<typeof interpretation>;
+      const nextRefAnalysis =
+        typeof data.referenceImageAnalysis === "string" ? data.referenceImageAnalysis : null;
+
+      setInterpretation(nextInterpretation, nextRefAnalysis);
       setJobStatus(
-        data.interpretation.ready_for_cad_plan ? "idle" : "awaiting_clarification",
+        nextInterpretation.ready_for_cad_plan ? "idle" : "awaiting_clarification",
         null
       );
 
       const modelTag = data.visionModelId
-        ? `${data.modelId} + ${data.visionModelId}`
-        : data.modelId;
+        ? `${String(data.modelId)} + ${String(data.visionModelId)}`
+        : typeof data.modelId === "string"
+          ? data.modelId
+          : null;
 
       addMessage({
         role: "assistant",
         modelId: modelTag,
-        content: data.interpretation.assistant_reply,
+        content: nextInterpretation.assistant_reply,
       });
       void onPersistMessage?.({
         role: "assistant",
         modelId: modelTag,
-        content: data.interpretation.assistant_reply,
+        content: nextInterpretation.assistant_reply,
+        structuredData: {
+          interpretation: nextInterpretation,
+          referenceImageAnalysis: nextRefAnalysis,
+        },
       });
 
       // Clear attached reference photo after analysis
@@ -248,24 +278,26 @@ export function AiAssistantPanel({
           profileCode,
         }),
       });
-      const data = await res.json();
+      const data = await safeReadJson(res);
       if (!res.ok) {
-        throw new Error(data.error || `CAD planning failed (HTTP ${res.status})`);
+        throw new Error(String(data.error || `CAD planning failed (HTTP ${res.status})`));
       }
-      setCadIr(data.cadIr, true);
-      saveVersionSnapshot(`Initial CAD IR: ${data.cadIr.product_name}`);
-      const planMsg = `Compiled validated CAD IR v${data.cadIr.schema_version} with ${data.cadIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`;
+      const nextIr = data.cadIr as NonNullable<typeof cadIr>;
+      const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
+      setCadIr(nextIr, true);
+      saveVersionSnapshot(`Initial CAD IR: ${nextIr.product_name}`);
+      const planMsg = `Compiled validated CAD IR v${nextIr.schema_version} with ${nextIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`;
       addMessage({
         role: "assistant",
-        modelId: data.modelId,
+        modelId: nextModelId,
         content: planMsg,
       });
       void onPersistMessage?.({
         role: "assistant",
-        modelId: data.modelId,
+        modelId: nextModelId,
         content: planMsg,
       });
-      await onRunCadBuild(data.cadIr);
+      await onRunCadBuild(nextIr);
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to generate CAD plan.";
       setJobStatus("failed", msg);
@@ -281,29 +313,46 @@ export function AiAssistantPanel({
           <Cpu className="w-3.5 h-3.5 text-[#FF7139]" aria-hidden="true" />
           <span>AI DESIGN ASSISTANT</span>
         </div>
-        <span
-          className="px-1.5 py-0.5 text-[10px] font-tech uppercase font-semibold border"
-          style={{
-            borderColor:
-              jobStatus === "failed"
-                ? "#D94B45"
-                : jobStatus === "completed"
-                  ? "#267A61"
-                  : isBusy
-                    ? "#FF7139"
-                    : "var(--border-subtle)",
-            color:
-              jobStatus === "failed"
-                ? "#D94B45"
-                : jobStatus === "completed"
-                  ? "#267A61"
-                  : isBusy
-                    ? "#FF7139"
-                    : "var(--text-muted)",
-          }}
-        >
-          {jobStatus.replace("_", " ")}
-        </span>
+        <div className="flex items-center gap-1.5">
+          {onResetChat && (messages.length > 0 || interpretation) && (
+            <button
+              type="button"
+              disabled={isBusy}
+              title="Restart conversation"
+              onClick={async () => {
+                await onResetChat();
+                setPromptInput((projectDescription || "").trim());
+                prefilledRef.current = Boolean((projectDescription || "").trim());
+              }}
+              className="p-1 border border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[#FF7139] hover:border-[#FF7139] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
+            >
+              <RotateCcw className="w-3 h-3" aria-hidden="true" />
+            </button>
+          )}
+          <span
+            className="px-1.5 py-0.5 text-[10px] font-tech uppercase font-semibold border"
+            style={{
+              borderColor:
+                jobStatus === "failed"
+                  ? "#D94B45"
+                  : jobStatus === "completed"
+                    ? "#267A61"
+                    : isBusy
+                      ? "#FF7139"
+                      : "var(--border-subtle)",
+              color:
+                jobStatus === "failed"
+                  ? "#D94B45"
+                  : jobStatus === "completed"
+                    ? "#267A61"
+                    : isBusy
+                      ? "#FF7139"
+                      : "var(--text-muted)",
+            }}
+          >
+            {jobStatus.replace("_", " ")}
+          </span>
+        </div>
       </div>
 
       {/* Config Strip (Units + Process Profile) */}

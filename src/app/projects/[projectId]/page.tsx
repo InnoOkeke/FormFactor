@@ -110,25 +110,48 @@ export default function ProjectWorkspacePage() {
             setConversationId(existingConv.id);
             const { data: msgRows } = await backend
               .from("conversation_messages")
-              .select("id, role, content, model_id, created_at")
+              .select("id, role, content, model_id, structured_data, created_at")
               .eq("conversation_id", existingConv.id)
               .order("created_at", { ascending: true })
               .limit(100);
             if (active && msgRows && msgRows.length > 0) {
+              const typedMsgs = msgRows as Array<{
+                id: string;
+                role: "user" | "assistant" | "system";
+                content: string;
+                model_id: string | null;
+                structured_data: {
+                  interpretation?: ReturnType<typeof useWorkspaceStore.getState>["interpretation"];
+                  referenceImageAnalysis?: string | null;
+                } | null;
+                created_at: string;
+              }>;
+              // Restore the most recent persisted Stage 2 interpretation so refreshing keeps the Spec Review card
+              let restoredInterpretation: ReturnType<typeof useWorkspaceStore.getState>["interpretation"] = null;
+              let restoredRefAnalysis: string | null = null;
+              for (let i = typedMsgs.length - 1; i >= 0; i--) {
+                const sd = typedMsgs[i].structured_data;
+                if (sd?.interpretation) {
+                  restoredInterpretation = sd.interpretation;
+                  restoredRefAnalysis = sd.referenceImageAnalysis ?? null;
+                  break;
+                }
+              }
+
               useWorkspaceStore.setState({
-                messages: (msgRows as Array<{
-                  id: string;
-                  role: "user" | "assistant" | "system";
-                  content: string;
-                  model_id: string | null;
-                  created_at: string;
-                }>).map((m) => ({
+                messages: typedMsgs.map((m) => ({
                   id: m.id,
                   role: m.role,
                   content: m.content,
                   modelId: m.model_id,
                   timestamp: m.created_at,
                 })),
+                interpretation: restoredInterpretation,
+                referenceImageAnalysis: restoredRefAnalysis,
+                jobStatus:
+                  restoredInterpretation && !restoredInterpretation.ready_for_cad_plan
+                    ? "awaiting_clarification"
+                    : "idle",
               });
             }
           }
@@ -250,6 +273,7 @@ export default function ProjectWorkspacePage() {
       role: "user" | "assistant" | "system";
       content: string;
       modelId?: string | null;
+      structuredData?: Record<string, unknown> | null;
     }) => {
       if (!isBackendConfigured() || !project) return;
       try {
@@ -261,6 +285,7 @@ export default function ProjectWorkspacePage() {
           role: msg.role,
           content: msg.content,
           model_id: msg.modelId ?? null,
+          structured_data: msg.structuredData ?? null,
         });
       } catch {
         // Non-blocking persistence: never interrupt interactive design flow
@@ -268,6 +293,29 @@ export default function ProjectWorkspacePage() {
     },
     [ensureDesignAndConversation, project]
   );
+
+  const handleResetChat = useCallback(async () => {
+    if (isBackendConfigured() && conversationId) {
+      try {
+        const backend = getBackendClient();
+        await backend
+          .from("conversation_messages")
+          .delete()
+          .eq("conversation_id", conversationId);
+      } catch {
+        // Still clear local UI state even if delete fails
+      }
+    }
+    useWorkspaceStore.setState({
+      messages: [],
+      interpretation: null,
+      referenceImageAnalysis: null,
+      approvedAssumptions: {},
+      clarificationAnswers: {},
+      jobStatus: "idle",
+      jobError: null,
+    });
+  }, [conversationId]);
 
   const persistVersionToPostgres = useCallback(
     async (summary?: string) => {
@@ -443,35 +491,131 @@ export default function ProjectWorkspacePage() {
         }
       }
 
+      const safeReadJson = async (res: Response) => {
+        const text = await res.text();
+        try {
+          return JSON.parse(text) as Record<string, unknown>;
+        } catch {
+          if (res.status === 504 || res.status === 502 || text.toLowerCase().includes("gateway timeout")) {
+            throw new Error(
+              "The cloud geometry worker took longer than the gateway window. Please click Build B-Rep Solids again (the worker container is now warm and will finish in ~5–10s)."
+            );
+          }
+          throw new Error(`Unexpected server response (HTTP ${res.status}): ${text.slice(0, 160)}`);
+        }
+      };
+
       try {
-        const res = await fetch("/api/cad/generate", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            cadIr: targetIr,
-            designId: resolvedDesignId ?? undefined,
-            versionNumber: activeVersionNumber,
-            stlTolerance,
-            includeDxf,
-            enableAutoCorrection: true,
-            maxCorrectionAttempts: 2,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) {
-          throw new Error(data.error || `CAD generation failed (HTTP ${res.status})`);
+        let currentIr = targetIr;
+        const maxCorrectionPasses = 2;
+        const correctionHistory: Array<{ attempt: number; reason: string; modelId: string }> = [];
+        let finalData: Record<string, unknown> | null = null;
+
+        for (let attempt = 0; attempt <= maxCorrectionPasses; attempt++) {
+          setJobStatus(attempt === 0 ? "generating" : "validating", null);
+
+          // Single-pass fast CAD worker call (5-10s) so each HTTP request stays safely under the ~29s gateway limit
+          const res = await fetch("/api/cad/generate", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              cadIr: currentIr,
+              designId: resolvedDesignId ?? undefined,
+              versionNumber: activeVersionNumber,
+              stlTolerance,
+              includeDxf,
+              enableAutoCorrection: false,
+              maxCorrectionAttempts: 0,
+            }),
+          });
+          const data = await safeReadJson(res);
+
+          const validationReport = (data.validationReport ?? null) as ReturnType<
+            typeof useWorkspaceStore.getState
+          >["validationReport"];
+          const needsRepair =
+            !res.ok ||
+            (validationReport && validationReport.overall_status === "failed");
+
+          if (!needsRepair) {
+            finalData = data;
+            break;
+          }
+
+          const errMessage =
+            typeof data.error === "string"
+              ? data.error
+              : validationReport?.summary || `CAD generation failed (HTTP ${res.status})`;
+
+          // Non-recoverable server/config errors should not trigger AI geometry repair
+          if (res.status === 401 || res.status === 429 || res.status === 503 || attempt === maxCorrectionPasses) {
+            if (res.ok && data.cadIr) {
+              // Build produced real geometry + DFM report, even though validation still flagged failures
+              finalData = data;
+              break;
+            }
+            throw new Error(errMessage);
+          }
+
+          // Run discrete fast AI geometry repair call (~6s) via /api/ai/plan mode="correct"
+          setJobStatus("correcting", null);
+          addMessage({
+            role: "assistant",
+            content: `DFM / geometry check flagged an issue (${errMessage.slice(0, 140)}). Running AI geometry repair (attempt ${attempt + 1}/${maxCorrectionPasses})…`,
+          });
+
+          const repairRes = await fetch("/api/ai/plan", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              mode: "correct",
+              currentCadIr: currentIr,
+              validationReport,
+              cadEngineError: !res.ok ? errMessage : null,
+              attemptNumber: attempt + 1,
+            }),
+          });
+          const repairData = await safeReadJson(repairRes);
+          if (!repairRes.ok || !repairData.cadIr) {
+            if (res.ok && data.cadIr) {
+              finalData = data;
+              break;
+            }
+            throw new Error(
+              typeof repairData.error === "string" ? repairData.error : errMessage
+            );
+          }
+
+          currentIr = repairData.cadIr as NonNullable<typeof cadIr>;
+          correctionHistory.push({
+            attempt: attempt + 1,
+            reason: errMessage,
+            modelId: String(repairData.modelId ?? "ai"),
+          });
         }
 
+        if (!finalData) {
+          throw new Error("CAD build did not return geometry output.");
+        }
+
+        const builtFiles = (finalData.files as ReturnType<typeof useWorkspaceStore.getState>["files"]) ?? [];
+        const finalReport =
+          (finalData.validationReport as ReturnType<
+            typeof useWorkspaceStore.getState
+          >["validationReport"]) ?? null;
+
         setBuildOutput({
-          cadIr: data.cadIr,
-          boundingBoxMm: data.boundingBoxMm ?? null,
-          estimatedVolumeCm3: data.estimatedVolumeCm3 ?? null,
-          estimatedMassG: data.estimatedMassG ?? null,
-          stepRoundtripVerified: Boolean(data.stepRoundtripVerified),
-          builtComponents: data.components ?? [],
-          validationReport: data.validationReport ?? null,
-          files: data.files ?? [],
-          correctionHistory: data.correctionHistory ?? [],
+          cadIr: finalData.cadIr as NonNullable<typeof cadIr>,
+          boundingBoxMm: (finalData.boundingBoxMm as { x: number; y: number; z: number } | null) ?? null,
+          estimatedVolumeCm3: (finalData.estimatedVolumeCm3 as number | null) ?? null,
+          estimatedMassG: (finalData.estimatedMassG as number | null) ?? null,
+          stepRoundtripVerified: Boolean(finalData.stepRoundtripVerified),
+          builtComponents:
+            (finalData.components as ReturnType<typeof useWorkspaceStore.getState>["builtComponents"]) ??
+            [],
+          validationReport: finalReport,
+          files: builtFiles,
+          correctionHistory,
         });
 
         if (persistedJobId && isBackendConfigured()) {
@@ -483,17 +627,19 @@ export default function ProjectWorkspacePage() {
               completed_at: new Date().toISOString(),
               updated_at: new Date().toISOString(),
               result_summary: {
-                step_roundtrip_verified: Boolean(data.stepRoundtripVerified),
-                overall_validation: data.validationReport?.overall_status ?? null,
-                file_count: data.files?.length ?? 0,
+                step_roundtrip_verified: Boolean(finalData.stepRoundtripVerified),
+                overall_validation: finalReport?.overall_status ?? null,
+                file_count: builtFiles.length,
+                correction_attempts: correctionHistory.length,
               },
             })
             .eq("id", persistedJobId);
         }
 
-        const doneMsg = `OpenCascade build completed (${data.files?.length ?? 0} export artifacts). Validation: ${data.validationReport?.summary ?? "completed"}.`;
+        const doneMsg = `OpenCascade build completed (${builtFiles.length} export artifacts${correctionHistory.length ? `, ${correctionHistory.length} auto-repair pass${correctionHistory.length > 1 ? "es" : ""}` : ""}). Validation: ${finalReport?.summary ?? "completed"}.`;
         addMessage({ role: "assistant", content: doneMsg });
         void handlePersistMessage({ role: "assistant", content: doneMsg });
+        void persistVersionToPostgres(`Built ${currentIr.product_name}`);
       } catch (err) {
         const msg = err instanceof Error ? err.message : "CAD worker error.";
         setJobStatus("failed", msg);
@@ -519,6 +665,7 @@ export default function ProjectWorkspacePage() {
       ensureDesignAndConversation,
       handlePersistMessage,
       includeDxf,
+      persistVersionToPostgres,
       project,
       setBuildOutput,
       setJobStatus,
@@ -657,6 +804,7 @@ export default function ProjectWorkspacePage() {
             projectProcess={project?.default_process ?? "fdm"}
             onRunCadBuild={handleRunCadBuild}
             onPersistMessage={handlePersistMessage}
+            onResetChat={handleResetChat}
           />
         </div>
 

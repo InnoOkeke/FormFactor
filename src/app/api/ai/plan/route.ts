@@ -1,12 +1,14 @@
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  correctCadIrFromValidation,
   generateCadPlan,
   modifyCadIr,
 } from "@/lib/ai/bedrock-orchestrator";
 import {
   CadIrDocumentSchema,
   ProductInterpretationSchema,
+  ValidationReportPayloadSchema,
 } from "@/lib/cad-ir/schema";
 import {
   guardApiRequest,
@@ -26,6 +28,13 @@ const PlanRequestSchema = z.discriminatedUnion("mode", [
     currentCadIr: CadIrDocumentSchema,
     instruction: z.string().min(3).max(2000),
     selectedComponentKey: z.string().nullable().optional(),
+  }),
+  z.object({
+    mode: z.literal("correct"),
+    currentCadIr: CadIrDocumentSchema,
+    validationReport: ValidationReportPayloadSchema.nullable().optional(),
+    cadEngineError: z.string().nullable().optional(),
+    attemptNumber: z.number().int().min(1).max(3).default(1),
   }),
 ]);
 
@@ -60,11 +69,18 @@ export async function POST(request: Request) {
             userAnswers: parsed.data.userAnswers,
             profileCode: parsed.data.profileCode,
           })
-        : await modifyCadIr({
-            currentCadIr: parsed.data.currentCadIr,
-            instruction: parsed.data.instruction,
-            selectedComponentKey: parsed.data.selectedComponentKey,
-          });
+        : parsed.data.mode === "modify"
+          ? await modifyCadIr({
+              currentCadIr: parsed.data.currentCadIr,
+              instruction: parsed.data.instruction,
+              selectedComponentKey: parsed.data.selectedComponentKey,
+            })
+          : await correctCadIrFromValidation({
+              currentCadIr: parsed.data.currentCadIr,
+              validationReport: parsed.data.validationReport ?? null,
+              cadEngineError: parsed.data.cadEngineError ?? null,
+              attemptNumber: parsed.data.attemptNumber,
+            });
 
     logStructuredEvent("info", "ai.plan.succeeded", {
       requestId: guard.requestId,

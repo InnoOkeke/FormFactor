@@ -14,9 +14,9 @@ import {
   logStructuredEvent,
 } from "@/lib/security/api-guard";
 
-// Keep safely below AWS Amplify Gen 3's 60-second SSR compute timeout ceiling.
-const OVERALL_REQUEST_BUDGET_MS = 50_000;
-const MIN_RETRY_HEADROOM_MS = 14_000;
+// Keep safely below CloudFront / Amplify SSR's ~29-second origin gateway timeout.
+const OVERALL_REQUEST_BUDGET_MS = 23_000;
+const MIN_RETRY_HEADROOM_MS = 12_000;
 
 const GenerateCadRequestSchema = z.object({
   cadIr: CadIrDocumentSchema,
@@ -239,7 +239,7 @@ export async function POST(request: Request) {
               process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
             inline_preview: !process.env.BUCKET_NAME,
           },
-          Math.min(28_000, remainingMs - 1_500)
+          Math.min(21_000, remainingMs - 1_000)
         );
       } catch (err) {
         const msg = err instanceof Error ? err.message : String(err);
