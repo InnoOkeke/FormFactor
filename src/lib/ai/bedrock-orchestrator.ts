@@ -59,7 +59,7 @@ async function callDeepSeekText(options: {
       { role: "system", content: options.system },
       { role: "user", content: options.prompt },
     ],
-    max_tokens: 4096,
+    max_tokens: 8192,
   };
 
   if (!isReasoner) {
@@ -135,7 +135,7 @@ async function generateModelTextWithFallback(options: {
         system: options.system,
         prompt: options.prompt,
         temperature: options.temperature ?? 0.2,
-        maxOutputTokens: 4096,
+        maxOutputTokens: 8192,
       });
       _bedrockUnavailableUntil = 0;
       return { text, modelId: options.bedrockModelId };
@@ -203,11 +203,192 @@ export function extractJsonObject(raw: string): unknown {
   throw new Error("Model output did not contain a valid JSON object.");
 }
 
+function toSnakeCaseKey(raw: string, fallback: string, maxLen: number): string {
+  const cleaned = raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "");
+  const prefixed = /^[a-z]/.test(cleaned) ? cleaned : `p_${cleaned || fallback}`;
+  const trimmed = prefixed.slice(0, maxLen).replace(/_+$/g, "");
+  return trimmed.length >= 2 ? trimmed : fallback;
+}
+
+function humanizeSnakeKey(key: string): string {
+  return key
+    .split("_")
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ")
+    .slice(0, 80);
+}
+
+const ALLOWED_MATERIAL_SET = new Set<string>(ALLOWED_MATERIAL_CODES);
+
+function normalizeMaterialCode(raw: unknown): string {
+  if (typeof raw !== "string") return "pla";
+  const norm = raw.trim().toLowerCase().replace(/[\s-]+/g, "_");
+  if (ALLOWED_MATERIAL_SET.has(norm)) return norm;
+  if (norm.includes("petg")) return "petg";
+  if (norm.includes("abs")) return "abs";
+  if (norm.includes("asa")) return "asa";
+  if (norm.includes("nylon") || norm.includes("pa12")) return "nylon_pa12";
+  if (norm.includes("tpu")) return "tpu_95a";
+  if (norm.includes("resin") || norm.includes("sla")) return "sla_resin_standard";
+  if (norm.includes("alum") || norm.includes("6061")) return "al_6061_t6";
+  if (norm.includes("stainless") || norm.includes("304")) return "ss_304";
+  if (norm.includes("steel")) return "mild_steel_a36";
+  if (norm.includes("brass")) return "brass_c360";
+  if (norm.includes("copper")) return "copper_c110";
+  if (norm.includes("wood") || norm.includes("ply")) return "wood_birch_ply";
+  if (norm.includes("acrylic") || norm.includes("pmma") || norm.includes("polycarb")) {
+    return "acrylic_pmma";
+  }
+  if (norm.includes("carbon")) return "carbon_fiber_epoxy";
+  return "pla";
+}
+
+function normalizeParameterList(rawList: unknown): unknown {
+  if (!Array.isArray(rawList)) return [];
+  return rawList.map((item, idx) => {
+    if (!item || typeof item !== "object") return item;
+    const rec = { ...(item as Record<string, unknown>) };
+    const rawKey =
+      typeof rec.key === "string"
+        ? rec.key
+        : typeof rec.name === "string"
+        ? rec.name
+        : `param_${idx + 1}`;
+    const key = toSnakeCaseKey(rawKey, `param_${idx + 1}`, 40);
+    const label =
+      typeof rec.label === "string" && rec.label.trim().length > 0
+        ? rec.label.trim().slice(0, 80)
+        : typeof rec.name === "string" && rec.name.trim().length > 0
+        ? rec.name.trim().slice(0, 80)
+        : humanizeSnakeKey(key);
+
+    const rawUnit = typeof rec.unit === "string" ? rec.unit.trim().toLowerCase() : "mm";
+    const unit =
+      rawUnit === "deg" || rawUnit.includes("deg") || rawUnit === "°"
+        ? "deg"
+        : rawUnit === "count" || rawUnit === "pcs" || rawUnit === "qty" || rawUnit === "int"
+        ? "count"
+        : "mm";
+
+    const value = typeof rec.value === "number" && Number.isFinite(rec.value) ? rec.value : 10;
+    const min =
+      typeof rec.min === "number" && Number.isFinite(rec.min)
+        ? Math.min(rec.min, value)
+        : Math.max(0, Number((value * 0.5).toFixed(2)));
+    const max =
+      typeof rec.max === "number" && Number.isFinite(rec.max)
+        ? Math.max(rec.max, value)
+        : Number((value * 1.5 + 1).toFixed(2));
+    const step =
+      typeof rec.step === "number" && Number.isFinite(rec.step) && rec.step > 0
+        ? rec.step
+        : unit === "count"
+        ? 1
+        : 0.5;
+
+    return {
+      ...rec,
+      key,
+      label,
+      value,
+      unit,
+      min,
+      max,
+      step,
+    };
+  });
+}
+
+/**
+ * Normalizes harmless LLM metadata naming drift (e.g. `name` vs `label` on parameters,
+ * or omitted top-level `product_name`/`category`/`summary` when already known from spec)
+ * BEFORE strict Zod validation. Never alters or relaxes geometry operations or safety bounds.
+ */
+export function normalizeCadIrRaw(
+  raw: unknown,
+  fallbackMeta?: {
+    product_name?: string;
+    category?: string;
+    summary?: string;
+    manufacturing_process?: "fdm" | "sla" | "cnc" | "injection_moulding";
+    profile_code?: string;
+    display_units?: "mm" | "cm" | "in";
+  }
+): unknown {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return raw;
+  const doc = { ...(raw as Record<string, unknown>) };
+
+  doc.schema_version = CAD_IR_SCHEMA_VERSION;
+  doc.units = "mm";
+  doc.coordinate_system = "right_handed_z_up";
+
+  if (typeof doc.product_name !== "string" || !doc.product_name.trim()) {
+    const candidate =
+      (typeof doc.name === "string" && doc.name.trim()) ||
+      fallbackMeta?.product_name ||
+      "Parametric Assembly";
+    doc.product_name = candidate.slice(0, 140);
+  }
+  if (typeof doc.category !== "string" || !doc.category.trim()) {
+    doc.category = (fallbackMeta?.category || "general_product").slice(0, 80);
+  }
+  if (typeof doc.summary !== "string" || !doc.summary.trim()) {
+    const candidate =
+      (typeof doc.description === "string" && doc.description.trim()) ||
+      fallbackMeta?.summary ||
+      `${doc.product_name} parametric CAD assembly.`;
+    doc.summary = candidate.slice(0, 600);
+  }
+  if (!doc.manufacturing_process && fallbackMeta?.manufacturing_process) {
+    doc.manufacturing_process = fallbackMeta.manufacturing_process;
+  }
+  if (!doc.profile_code && fallbackMeta?.profile_code) {
+    doc.profile_code = fallbackMeta.profile_code;
+  }
+  if (!doc.display_units && fallbackMeta?.display_units) {
+    doc.display_units = fallbackMeta.display_units;
+  }
+
+  doc.parameters = normalizeParameterList(doc.parameters);
+
+  if (Array.isArray(doc.components)) {
+    doc.components = doc.components.map((comp, idx) => {
+      if (!comp || typeof comp !== "object") return comp;
+      const c = { ...(comp as Record<string, unknown>) };
+      const rawKey =
+        typeof c.component_key === "string"
+          ? c.component_key
+          : typeof c.key === "string"
+          ? c.key
+          : typeof c.name === "string"
+          ? c.name
+          : `component_${idx + 1}`;
+      c.component_key = toSnakeCaseKey(rawKey, `component_${idx + 1}`, 48);
+      if (typeof c.name !== "string" || !c.name.trim()) {
+        c.name = humanizeSnakeKey(c.component_key as string);
+      }
+      c.material_code = normalizeMaterialCode(c.material_code);
+      if (typeof c.color_hex !== "string" || !/^#[0-9A-Fa-f]{6}$/.test(c.color_hex)) {
+        c.color_hex = "#292E36";
+      }
+      c.parameters = normalizeParameterList(c.parameters);
+      return c;
+    });
+  }
+
+  return doc;
+}
+
 async function generateValidatedJson<T>(options: {
   modelId: string;
   system: string;
   prompt: string;
   schema: z.ZodType<T>;
+  preprocess?: (raw: unknown) => unknown;
   maxRepairAttempts?: number;
   temperature?: number;
 }): Promise<{ data: T; modelId: string }> {
@@ -229,7 +410,8 @@ async function generateValidatedJson<T>(options: {
 
     try {
       const parsed = extractJsonObject(response.text);
-      const validated = options.schema.parse(parsed);
+      const prepared = options.preprocess ? options.preprocess(parsed) : parsed;
+      const validated = options.schema.parse(prepared);
       return { data: validated, modelId: usedModelId };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
@@ -390,6 +572,38 @@ COORDINATE SYSTEM & GEOMETRY RULES:
 - Allowed material_code values: ${ALLOWED_MATERIAL_CODES.join(", ")}.
 - Provide meaningful editable "parameters" at both product and component levels with realistic min, max, step, and unit ("mm" | "deg" | "count").
 
+REQUIRED TOP-LEVEL CadIrDocument JSON SHAPE:
+{
+  "schema_version": "${CAD_IR_SCHEMA_VERSION}",
+  "product_name": string (required, 1-140 chars),
+  "category": string (required, 1-80 chars),
+  "summary": string (required, 1-600 chars),
+  "units": "mm",
+  "display_units": "mm" | "cm" | "in",
+  "coordinate_system": "right_handed_z_up",
+  "manufacturing_process": "fdm" | "sla" | "cnc" | "injection_moulding",
+  "profile_code": string,
+  "parameters": [
+    { "key": "snake_case_key", "label": "Human Label", "value": number, "unit": "mm" | "deg" | "count", "min": number, "max": number, "step": number }
+  ],
+  "components": [
+    {
+      "component_key": "snake_case_id",
+      "name": "Component Display Name",
+      "description": "Optional brief description",
+      "material_code": "${ALLOWED_MATERIAL_CODES[0]}",
+      "color_hex": "#292E36",
+      "transform": { "position_mm": [0, 0, 0], "rotation_deg": [0, 0, 0] },
+      "parameters": [
+        { "key": "snake_case_key", "label": "Human Label", "value": number, "unit": "mm" | "deg" | "count", "min": number, "max": number, "step": number }
+      ],
+      "operations": [ ... ]
+    }
+  ],
+  "engineering_notes": [string],
+  "potential_issues": [string]
+}
+
 ALLOWED OPERATIONS SCHEMA:
 - {"op":"box","width_mm":number,"depth_mm":number,"height_mm":number,"centered":boolean,"offset_mm":[x,y,z]}
 - {"op":"cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","centered":boolean,"offset_mm":[x,y,z]}
@@ -438,6 +652,15 @@ Ensure every component has realistic proportions, proper Z >= 0 assembly alignme
     system: CAD_IR_SYSTEM_PROMPT,
     prompt,
     schema: CadIrDocumentSchema,
+    preprocess: (raw) =>
+      normalizeCadIrRaw(raw, {
+        product_name: params.specification.product_name,
+        category: params.specification.category,
+        summary: params.specification.intended_purpose,
+        manufacturing_process: params.specification.manufacturing_process,
+        profile_code: params.profileCode ?? "fdm_standard_220",
+        display_units: params.specification.units,
+      }),
     maxRepairAttempts: 2,
     temperature: 0.15,
   });
@@ -474,6 +697,15 @@ ${JSON.stringify(params.currentCadIr, null, 2)}`;
     system: CAD_IR_SYSTEM_PROMPT,
     prompt,
     schema: CadIrDocumentSchema,
+    preprocess: (raw) =>
+      normalizeCadIrRaw(raw, {
+        product_name: params.currentCadIr.product_name,
+        category: params.currentCadIr.category,
+        summary: params.currentCadIr.summary,
+        manufacturing_process: params.currentCadIr.manufacturing_process,
+        profile_code: params.currentCadIr.profile_code,
+        display_units: params.currentCadIr.display_units,
+      }),
     maxRepairAttempts: 2,
     temperature: 0.15,
   });
@@ -517,6 +749,15 @@ Return the corrected CadIrDocument JSON.`;
     system: CAD_IR_SYSTEM_PROMPT,
     prompt,
     schema: CadIrDocumentSchema,
+    preprocess: (raw) =>
+      normalizeCadIrRaw(raw, {
+        product_name: params.currentCadIr.product_name,
+        category: params.currentCadIr.category,
+        summary: params.currentCadIr.summary,
+        manufacturing_process: params.currentCadIr.manufacturing_process,
+        profile_code: params.currentCadIr.profile_code,
+        display_units: params.currentCadIr.display_units,
+      }),
     maxRepairAttempts: 1,
     temperature: 0.1,
   });

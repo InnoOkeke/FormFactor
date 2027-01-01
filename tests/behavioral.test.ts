@@ -11,7 +11,10 @@ import {
   formatDimension,
   mmToDisplay,
 } from "@/lib/cad-ir/codegen";
-import { extractJsonObject } from "@/lib/ai/bedrock-orchestrator";
+import {
+  extractJsonObject,
+  normalizeCadIrRaw,
+} from "@/lib/ai/bedrock-orchestrator";
 import {
   checkRateLimit,
   rateLimitHeaders,
@@ -225,4 +228,53 @@ test("Sliding-window rate limiter enforces caps per user and resets cleanly afte
   // Original user recovers once window slides past first request
   const recovered = checkRateLimit("user-1", cfg, 11_500);
   assert.equal(recovered.allowed, true);
+});
+
+test("normalizeCadIrRaw repairs missing top-level metadata and parameter labels without relaxing geometry bounds", () => {
+  const normalized = normalizeCadIrRaw(
+    {
+      components: [
+        {
+          component_key: "Base-Plate",
+          material_code: "PETG generic",
+          parameters: [
+            { key: "wall_thickness", value: 2.4, unit: "millimeters", min: 1.2, max: 6, step: 0.2 },
+          ],
+          operations: [
+            { op: "box", width_mm: 80, depth_mm: 60, height_mm: 10 },
+          ],
+        },
+      ],
+    },
+    {
+      product_name: "Desk Stand",
+      category: "desk_hardware",
+      summary: "Compact FDM desk stand.",
+      manufacturing_process: "fdm",
+      profile_code: "fdm_standard_220",
+    }
+  );
+
+  const parsed = CadIrDocumentSchema.parse(normalized);
+  assert.equal(parsed.product_name, "Desk Stand");
+  assert.equal(parsed.category, "desk_hardware");
+  assert.equal(parsed.summary, "Compact FDM desk stand.");
+  assert.equal(parsed.components[0].component_key, "base_plate");
+  assert.equal(parsed.components[0].material_code, "petg");
+  assert.equal(parsed.components[0].parameters[0].label, "Wall Thickness");
+  assert.equal(parsed.components[0].parameters[0].unit, "mm");
+
+  // Still strictly rejects oversized or disallowed operations
+  const bad = normalizeCadIrRaw(
+    {
+      components: [
+        {
+          component_key: "bad_part",
+          operations: [{ op: "box", width_mm: 5000, depth_mm: 10, height_mm: 10 }],
+        },
+      ],
+    },
+    { product_name: "Bad", category: "test", summary: "Bad" }
+  );
+  assert.throws(() => CadIrDocumentSchema.parse(bad));
 });
