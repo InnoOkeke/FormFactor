@@ -10,7 +10,7 @@ import type {
 import type { CadJobStatus } from "@/lib/database.types";
 
 export type CameraPreset = "iso" | "front" | "side" | "top" | "fit";
-export type ViewportRenderMode = "solid" | "wireframe";
+export type ViewportRenderMode = "shaded_edges" | "solid" | "wireframe";
 export type ViewportTheme = "dark" | "light";
 
 export interface ChatMessage {
@@ -39,6 +39,8 @@ export interface BuiltComponentMetrics {
   material_code: string;
   color_hex: string;
   dimensions_mm: { x: number; y: number; z: number };
+  bbox_min_mm?: [number, number, number];
+  bbox_max_mm?: [number, number, number];
   volume_cm3: number;
   mass_g: number;
   warnings: string[];
@@ -182,7 +184,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   activeVersionNumber: 1,
 
   viewportTheme: "dark",
-  renderMode: "solid",
+  renderMode: "shaded_edges",
   cameraPreset: "iso",
   cameraNonce: 0,
   selectedComponentKey: null,

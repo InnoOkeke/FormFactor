@@ -206,6 +206,11 @@ function emitComponent(comp: CadComponent): string[] {
   if (rx) lines.push(`    part = part.rotate((0, 0, 0), (1, 0, 0), ${rx})`);
   if (ry) lines.push(`    part = part.rotate((0, 0, 0), (0, 1, 0), ${ry})`);
   if (rz) lines.push(`    part = part.rotate((0, 0, 0), (0, 0, 1), ${rz})`);
+  if (comp.mate) {
+    lines.push(
+      `    # Relational mate: ${comp.mate.child_anchor} -> ${comp.mate.parent_key}.${comp.mate.parent_anchor} + offset (${comp.mate.offset_mm.join(", ")})`
+    );
+  }
   if (comp.transform.position_mm.some((v) => v !== 0)) {
     lines.push(`    part = part.translate((${comp.transform.position_mm.join(", ")}))`);
   }

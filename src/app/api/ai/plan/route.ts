@@ -15,6 +15,13 @@ import {
   logStructuredEvent,
 } from "@/lib/security/api-guard";
 
+const SpatialComponentSchema = z.object({
+  stable_component_key: z.string(),
+  dimensions_mm: z.object({ x: z.number(), y: z.number(), z: z.number() }),
+  bbox_min_mm: z.tuple([z.number(), z.number(), z.number()]).optional(),
+  bbox_max_mm: z.tuple([z.number(), z.number(), z.number()]).optional(),
+});
+
 const PlanRequestSchema = z.discriminatedUnion("mode", [
   z.object({
     mode: z.literal("generate"),
@@ -28,12 +35,14 @@ const PlanRequestSchema = z.discriminatedUnion("mode", [
     currentCadIr: CadIrDocumentSchema,
     instruction: z.string().min(3).max(2000),
     selectedComponentKey: z.string().nullable().optional(),
+    builtComponents: z.array(SpatialComponentSchema).optional(),
   }),
   z.object({
     mode: z.literal("correct"),
     currentCadIr: CadIrDocumentSchema,
     validationReport: ValidationReportPayloadSchema.nullable().optional(),
     cadEngineError: z.string().nullable().optional(),
+    builtComponents: z.array(SpatialComponentSchema).optional(),
     attemptNumber: z.number().int().min(1).max(3).default(1),
   }),
 ]);
@@ -74,11 +83,13 @@ export async function POST(request: Request) {
               currentCadIr: parsed.data.currentCadIr,
               instruction: parsed.data.instruction,
               selectedComponentKey: parsed.data.selectedComponentKey,
+              builtComponents: parsed.data.builtComponents,
             })
           : await correctCadIrFromValidation({
               currentCadIr: parsed.data.currentCadIr,
               validationReport: parsed.data.validationReport ?? null,
               cadEngineError: parsed.data.cadEngineError ?? null,
+              builtComponents: parsed.data.builtComponents,
               attemptNumber: parsed.data.attemptNumber,
             });
 

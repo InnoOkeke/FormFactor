@@ -29,6 +29,7 @@ import { formatDimension } from "@/lib/cad-ir/codegen";
 import {
   useWorkspaceStore,
   type CameraPreset,
+  type ViewportRenderMode,
 } from "@/store/workspace-store";
 
 const DEG2RAD = Math.PI / 180;
@@ -288,9 +289,11 @@ function RealGlbAssembly({
               clippingPlanes={clippingPlanes}
               side={THREE.DoubleSide}
             />
-            {isSelected && (
+            {isSelected ? (
               <Edges threshold={18} color={SELECTION_ORANGE} scale={1.003} />
-            )}
+            ) : renderMode === "shaded_edges" ? (
+              <Edges threshold={28} color="#14171C" scale={1.001} />
+            ) : null}
           </mesh>
         );
       })}
@@ -311,7 +314,7 @@ function RenderSingleOp({
   colorHex: string;
   materialCode: string;
   isSelected: boolean;
-  renderMode: "solid" | "wireframe";
+  renderMode: ViewportRenderMode;
   clippingPlanes: THREE.Plane[];
   onSelect: () => void;
 }) {
@@ -743,20 +746,26 @@ export function CadViewport() {
 
           <button
             type="button"
-            title="Toggle Solid / Wireframe"
+            title="Cycle Shaded+Edges / Studio PBR / Wireframe"
             onClick={() =>
-              setRenderMode(renderMode === "solid" ? "wireframe" : "solid")
+              setRenderMode(
+                renderMode === "shaded_edges"
+                  ? "solid"
+                  : renderMode === "solid"
+                    ? "wireframe"
+                    : "shaded_edges"
+              )
             }
             className="inline-flex items-center gap-1 px-2 py-1 text-[11px] border cursor-pointer"
             style={{
               borderColor:
-                renderMode === "wireframe"
+                renderMode !== "solid"
                   ? "#FF7139"
                   : isDark
                     ? "#292E36"
                     : "#D8D9D5",
               color:
-                renderMode === "wireframe"
+                renderMode !== "solid"
                   ? "#FF7139"
                   : isDark
                     ? "#D8D9D5"
@@ -768,7 +777,13 @@ export function CadViewport() {
             ) : (
               <Box className="w-3.5 h-3.5" />
             )}
-            <span>{renderMode.toUpperCase()}</span>
+            <span>
+              {renderMode === "shaded_edges"
+                ? "CAD EDGES"
+                : renderMode === "solid"
+                  ? "STUDIO"
+                  : "WIRE"}
+            </span>
           </button>
 
           <button

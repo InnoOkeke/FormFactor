@@ -199,6 +199,30 @@ CadOperation = Annotated[
 ]
 
 
+AnchorPoint = Literal[
+    "center",
+    "top_center",
+    "bottom_center",
+    "front_center",
+    "rear_center",
+    "left_center",
+    "right_center",
+    "top_front",
+    "top_rear",
+    "bottom_front_left",
+    "bottom_front_right",
+    "bottom_rear_left",
+    "bottom_rear_right",
+]
+
+
+class ComponentMate(BaseModel):
+    parent_key: str = Field(pattern=r"^[a-z][a-z0-9_]{1,48}$")
+    parent_anchor: AnchorPoint = "top_center"
+    child_anchor: AnchorPoint = "bottom_center"
+    offset_mm: Vec3 = (0.0, 0.0, 0.0)
+
+
 class ComponentTransform(BaseModel):
     position_mm: Vec3 = (0.0, 0.0, 0.0)
     rotation_deg: Vec3 = (0.0, 0.0, 0.0)
@@ -211,6 +235,7 @@ class CadComponent(BaseModel):
     material_code: MaterialCode = "pla"
     color_hex: str = Field(pattern=r"^#[0-9A-Fa-f]{6}$", default="#D8D9D5")
     transform: ComponentTransform = Field(default_factory=ComponentTransform)
+    mate: Optional[ComponentMate] = None
     parameters: list[NumericParameter] = Field(default_factory=list)
     operations: list[CadOperation] = Field(min_length=1, max_length=40)
 

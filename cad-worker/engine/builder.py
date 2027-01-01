@@ -540,6 +540,29 @@ def _verify_step_roundtrip(step_path: Path, expected_volume_mm3: float) -> tuple
         return False, f"STEP round-trip import failed: {exc}"
 
 
+def _anchor_point(bb: Any, anchor: str) -> tuple[float, float, float]:
+    """Compute a deterministic 3D anchor point from a real OpenCascade bounding box."""
+    cx = 0.5 * (float(bb.xmin) + float(bb.xmax))
+    cy = 0.5 * (float(bb.ymin) + float(bb.ymax))
+    cz = 0.5 * (float(bb.zmin) + float(bb.zmax))
+    anchors: dict[str, tuple[float, float, float]] = {
+        "center": (cx, cy, cz),
+        "top_center": (cx, cy, float(bb.zmax)),
+        "bottom_center": (cx, cy, float(bb.zmin)),
+        "front_center": (float(bb.xmax), cy, cz),
+        "rear_center": (float(bb.xmin), cy, cz),
+        "left_center": (cx, float(bb.ymax), cz),
+        "right_center": (cx, float(bb.ymin), cz),
+        "top_front": (float(bb.xmax), cy, float(bb.zmax)),
+        "top_rear": (float(bb.xmin), cy, float(bb.zmax)),
+        "bottom_front_left": (float(bb.xmax), float(bb.ymax), float(bb.zmin)),
+        "bottom_front_right": (float(bb.xmax), float(bb.ymin), float(bb.zmin)),
+        "bottom_rear_left": (float(bb.xmin), float(bb.ymax), float(bb.zmin)),
+        "bottom_rear_right": (float(bb.xmin), float(bb.ymin), float(bb.zmin)),
+    }
+    return anchors.get(anchor, (cx, cy, cz))
+
+
 def build_and_export(
     doc: CadIrDocument,
     output_dir: Path,
@@ -552,6 +575,10 @@ def build_and_export(
     assembly = cq.Assembly(name=doc.product_name)
     scene = trimesh.Scene()
 
+    # Pass 1: Build solids and resolve relational assembly mates using exact OpenCascade BBoxes
+    staged_parts: list[tuple[CadComponent, cq.Workplane, list[str]]] = []
+    placed_bboxes: dict[str, Any] = {}
+
     for comp in doc.components:
         warnings: list[str] = []
         part: cq.Workplane | None = None
@@ -560,9 +587,45 @@ def build_and_export(
         assert part is not None
 
         part = _apply_rotation(part, comp.transform.rotation_deg)
-        if comp.transform.position_mm != (0.0, 0.0, 0.0):
+
+        if comp.mate is not None and comp.mate.parent_key in placed_bboxes:
+            parent_bb = placed_bboxes[comp.mate.parent_key]
+            child_bb = part.val().BoundingBox()
+            p_pt = _anchor_point(parent_bb, comp.mate.parent_anchor)
+            c_pt = _anchor_point(child_bb, comp.mate.child_anchor)
+            ox, oy, oz = comp.mate.offset_mm
+            shift = (
+                p_pt[0] - c_pt[0] + ox,
+                p_pt[1] - c_pt[1] + oy,
+                p_pt[2] - c_pt[2] + oz,
+            )
+            if abs(shift[0]) > 1e-6 or abs(shift[1]) > 1e-6 or abs(shift[2]) > 1e-6:
+                part = part.translate(shift)
+        elif comp.transform.position_mm != (0.0, 0.0, 0.0):
             part = part.translate(comp.transform.position_mm)
 
+        placed_bboxes[comp.component_key] = part.val().BoundingBox()
+        staged_parts.append((comp, part, warnings))
+
+    # Pass 2: Uniformly center assembly in X/Y and ground Z_min = 0 on the build plate
+    # (preserves every relative mate & offset to 0.000 mm while preventing off-origin drift)
+    if staged_parts:
+        all_bbs = [p.val().BoundingBox() for _, p, _ in staged_parts]
+        asm_xmin = min(float(b.xmin) for b in all_bbs)
+        asm_xmax = max(float(b.xmax) for b in all_bbs)
+        asm_ymin = min(float(b.ymin) for b in all_bbs)
+        asm_ymax = max(float(b.ymax) for b in all_bbs)
+        asm_zmin = min(float(b.zmin) for b in all_bbs)
+        gx = -0.5 * (asm_xmin + asm_xmax)
+        gy = -0.5 * (asm_ymin + asm_ymax)
+        gz = -asm_zmin
+        if abs(gx) > 0.5 or abs(gy) > 0.5 or abs(gz) > 0.1:
+            staged_parts = [
+                (c, p.translate((gx, gy, gz)), w) for c, p, w in staged_parts
+            ]
+
+    # Pass 3: Measure grounded solids, tessellate with PBR materials, and populate assembly
+    for comp, part, warnings in staged_parts:
         shape = part.val()
         bb = shape.BoundingBox()
         vol_mm3 = float(shape.Volume())

@@ -332,3 +332,48 @@ test("CadIrDocumentSchema and CadQuery compiler support smooth loft_sections and
   assert.match(py, /\.loft\(combine=True, ruled=False\)/);
   assert.match(py, /\.spline\(\[\(-12, 0\), \(0, 3\), \(14, 1\), \(0, -1\)\], periodic=True\)\.close\(\)\.extrude\(36, both=True\)/);
 });
+
+test("Relational component mate validates cleanly and strips unknown parent references in normalizer", () => {
+  const normalized = normalizeCadIrRaw(
+    {
+      components: [
+        {
+          component_key: "base_chassis",
+          name: "Base Chassis",
+          material_code: "al_6061_t6",
+          operations: [{ op: "box", width_mm: 120, depth_mm: 80, height_mm: 16 }],
+        },
+        {
+          component_key: "upper_canopy",
+          name: "Upper Canopy",
+          material_code: "acrylic_pmma",
+          mate: {
+            parent_key: "base_chassis",
+            parent_anchor: "top_center",
+            child_anchor: "bottom_center",
+            offset_mm: [0, 0, -1],
+          },
+          operations: [{ op: "box", width_mm: 70, depth_mm: 50, height_mm: 22 }],
+        },
+        {
+          component_key: "orphan_guard",
+          name: "Orphan Guard",
+          material_code: "pla",
+          mate: {
+            parent_key: "nonexistent_part",
+            parent_anchor: "top_center",
+            child_anchor: "bottom_center",
+            offset_mm: [0, 0, 0],
+          },
+          operations: [{ op: "box", width_mm: 20, depth_mm: 20, height_mm: 10 }],
+        },
+      ],
+    },
+    { product_name: "Mated Assembly", category: "hardware", summary: "Mated assembly test" }
+  );
+
+  const parsed = CadIrDocumentSchema.parse(normalized);
+  assert.equal(parsed.components[1].mate?.parent_key, "base_chassis");
+  assert.equal(parsed.components[1].mate?.parent_anchor, "top_center");
+  assert.equal(parsed.components[2].mate, undefined);
+});

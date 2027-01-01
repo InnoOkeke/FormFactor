@@ -356,6 +356,23 @@ export function normalizeCadIrRaw(
   doc.parameters = normalizeParameterList(doc.parameters);
 
   if (Array.isArray(doc.components)) {
+    const validAnchors = new Set([
+      "center",
+      "top_center",
+      "bottom_center",
+      "front_center",
+      "rear_center",
+      "left_center",
+      "right_center",
+      "top_front",
+      "top_rear",
+      "bottom_front_left",
+      "bottom_front_right",
+      "bottom_rear_left",
+      "bottom_rear_right",
+    ]);
+    const seenKeys = new Set<string>();
+
     doc.components = doc.components.map((comp, idx) => {
       if (!comp || typeof comp !== "object") return comp;
       const c = { ...(comp as Record<string, unknown>) };
@@ -367,15 +384,50 @@ export function normalizeCadIrRaw(
           : typeof c.name === "string"
           ? c.name
           : `component_${idx + 1}`;
-      c.component_key = toSnakeCaseKey(rawKey, `component_${idx + 1}`, 48);
+      const compKey = toSnakeCaseKey(rawKey, `component_${idx + 1}`, 48);
+      c.component_key = compKey;
       if (typeof c.name !== "string" || !c.name.trim()) {
-        c.name = humanizeSnakeKey(c.component_key as string);
+        c.name = humanizeSnakeKey(compKey);
       }
       c.material_code = normalizeMaterialCode(c.material_code);
       if (typeof c.color_hex !== "string" || !/^#[0-9A-Fa-f]{6}$/.test(c.color_hex)) {
         c.color_hex = "#292E36";
       }
       c.parameters = normalizeParameterList(c.parameters);
+
+      // Sanitize optional relational mate so it only references an already-declared parent_key
+      if (c.mate && typeof c.mate === "object" && !Array.isArray(c.mate)) {
+        const m = { ...(c.mate as Record<string, unknown>) };
+        const pKey =
+          typeof m.parent_key === "string"
+            ? toSnakeCaseKey(m.parent_key, "", 48)
+            : "";
+        if (pKey && seenKeys.has(pKey)) {
+          c.mate = {
+            parent_key: pKey,
+            parent_anchor:
+              typeof m.parent_anchor === "string" && validAnchors.has(m.parent_anchor)
+                ? m.parent_anchor
+                : "top_center",
+            child_anchor:
+              typeof m.child_anchor === "string" && validAnchors.has(m.child_anchor)
+                ? m.child_anchor
+                : "bottom_center",
+            offset_mm:
+              Array.isArray(m.offset_mm) &&
+              m.offset_mm.length === 3 &&
+              m.offset_mm.every((n) => typeof n === "number" && Number.isFinite(n))
+                ? m.offset_mm
+                : [0, 0, 0],
+          };
+        } else {
+          delete c.mate;
+        }
+      } else {
+        delete c.mate;
+      }
+
+      seenKeys.add(compKey);
       return c;
     });
   }
@@ -393,12 +445,17 @@ async function generateValidatedJson<T>(options: {
   temperature?: number;
 }): Promise<{ data: T; modelId: string }> {
   const maxAttempts = 1 + (options.maxRepairAttempts ?? 1);
+  const startedAt = Date.now();
 
   let currentPrompt = options.prompt;
   let lastError = "Unknown schema validation error";
   let usedModelId = options.modelId;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    // Keep safely inside CloudFront's ~29s origin gateway timeout
+    if (attempt > 1 && Date.now() - startedAt > 16_000) {
+      break;
+    }
     const response = await generateModelTextWithFallback({
       bedrockModelId: options.modelId,
       system: options.system,
@@ -570,10 +627,24 @@ COORDINATE SYSTEM & GEOMETRY CRAFT RULES:
   2. USE "loft_sections" (multi-station NURBS loft along X, Y, or Z with 3–8 carefully shaped cross-sections) and "extrude_spline" (smooth closed cubic B-spline profile extruded symmetrically with centered=true) for sculpted/curved/tapered forms!
      - Example for a streamlined vehicle/supercar body: loft 5–7 cross-sections along axis "X" (front splitter/nose → low sloped hood → flared front fenders → teardrop glasshouse canopy → haunched rear fenders → Kammback tail) with matching point counts (6–10 counter-clockwise points per section in the YZ plane: [y, z]), PLUS separate sculpted components for wheel assemblies (cylinder tire + recessed rim cutout), front splitter, rear wing + pylons, side intakes, and rear diffuser!
      - Example for an ergonomic housing/lamp/enclosure: combine clean "loft_sections" or "extrude_spline" outer forms with "shell", "cut_box"/"cut_cylinder" ports/vents, and conservative fillets.
-  3. MATHEMATICAL MATING & ALIGNMENT:
-     - Compute every component's transform.position_mm from shared anchor coordinates so mating parts cleanly touch or maintain 0.3–1.0 mm clearance for moving/detachable parts — ZERO floating or misaligned blocks!
-     - Every loft_sections section MUST use strictly increasing offset_mm values (>= 1 mm apart) and consistent counter-clockwise 2D point ordering with the SAME number of points per section so the OpenCascade loft never twists!
-     - For extrude_spline and loft_sections, NEVER repeat the first point at the end of points_2d_mm (OpenCascade periodic=True closes the loop automatically).
+  3. RELATIONAL ASSEMBLY MATING (CRITICAL — PREVENTS FLOATING PARTS & ORIGIN DRIFT):
+     - ALWAYS put the primary base/chassis/body component FIRST in "components" centered around X=0, Y=0.
+     - For EVERY attached secondary component (canopy, arms, lids, diffusers, splitters, rear wing, pylons, wheels, handles, ports), ALWAYS set the "mate" field instead of guessing fragile absolute "position_mm" coordinates!
+     - OpenCascade measures the parent's EXACT real bounding box and aligns "child_anchor" onto "parent_anchor" + "offset_mm" to sub-millimeter accuracy:
+       "mate": {
+         "parent_key": "earlier_component_key",
+         "parent_anchor": "center"|"top_center"|"bottom_center"|"front_center"|"rear_center"|"left_center"|"right_center"|"top_front"|"top_rear"|"bottom_front_left"|"bottom_front_right"|"bottom_rear_left"|"bottom_rear_right",
+         "child_anchor": "center"|"top_center"|"bottom_center"|"front_center"|"rear_center"|"left_center"|"right_center",
+         "offset_mm": [dx, dy, dz]
+       }
+     - Examples:
+       * Lamp lower_arm on base_housing: {"parent_key":"base_housing","parent_anchor":"top_center","child_anchor":"bottom_center","offset_mm":[0,0,-1]}
+       * Rear wing pylon on body_shell: {"parent_key":"body_shell","parent_anchor":"top_rear","child_anchor":"bottom_center","offset_mm":[8,0,-2]}
+       * Rear wing blade on pylon: {"parent_key":"wing_pylon_left","parent_anchor":"top_center","child_anchor":"bottom_center","offset_mm":[0,0,-1]}
+       * Front-left wheel on chassis: {"parent_key":"chassis_body","parent_anchor":"bottom_front_left","child_anchor":"center","offset_mm":[-28,2,10]}
+     - Keep every loft_sections centered symmetrically around 0 along its loft axis (e.g., -90 to +90 mm, NOT 0 to 180 mm) and use strictly increasing offset_mm values (>= 1 mm apart) with matching point counts per section.
+     - NEVER repeat the first point at the end of points_2d_mm.
+     - NEVER make a boolean cut_box/cut_cylinder so deep that it slices a component into two disconnected floating pieces!
   4. REALISTIC INDUSTRIAL MATERIAL PALETTE:
      - Use cohesive, realistic color_hex values matching real materials: matte graphite "#20242B", anodized aluminum "#C8CCD0", carbon fiber "#1A1D22", satin body paint (e.g. "#D93B2B", "#E6E8EB", "#FF7139", "#1F3A52"), rubber tire "#14171C", clear/frosted acrylic "#DCE6F0", brass "#C9A24B".
 - Every primitive/operation creates real solid geometry. The FIRST operation of every component MUST be a solid creator ("box", "cylinder", "cone", "sphere", "extrude_polygon", "extrude_spline", "loft_sections", or "revolve_profile").
@@ -604,6 +675,7 @@ REQUIRED TOP-LEVEL CadIrDocument JSON SHAPE:
       "material_code": "${ALLOWED_MATERIAL_CODES[0]}",
       "color_hex": "#292E36",
       "transform": { "position_mm": [0, 0, 0], "rotation_deg": [0, 0, 0] },
+      "mate": { "parent_key": "earlier_component_key", "parent_anchor": "top_center", "child_anchor": "bottom_center", "offset_mm": [0, 0, 0] },
       "parameters": [
         { "key": "snake_case_key", "label": "Human Label", "value": number, "unit": "mm" | "deg" | "count", "min": number, "max": number, "step": number }
       ],
@@ -673,11 +745,18 @@ Ensure every component has realistic proportions, proper Z >= 0 assembly alignme
         profile_code: params.profileCode ?? "fdm_standard_220",
         display_units: params.specification.units,
       }),
-    maxRepairAttempts: 2,
+    maxRepairAttempts: 1,
     temperature: 0.15,
   });
 
   return { cadIr: result.data, modelId: result.modelId };
+}
+
+export interface SpatialComponentSnapshot {
+  stable_component_key: string;
+  dimensions_mm: { x: number; y: number; z: number };
+  bbox_min_mm?: [number, number, number];
+  bbox_max_mm?: [number, number, number];
 }
 
 /**
@@ -688,18 +767,28 @@ export async function modifyCadIr(params: {
   currentCadIr: CadIrDocument;
   instruction: string;
   selectedComponentKey?: string | null;
+  builtComponents?: SpatialComponentSnapshot[];
 }): Promise<{ cadIr: CadIrDocument; modelId: string }> {
   const modelId = BEDROCK_MODELS.engineering();
+
+  const spatialBlock = params.builtComponents?.length
+    ? `\nMeasured OpenCascade 3D Bounding Boxes (Ground Truth in mm):\n${JSON.stringify(
+        params.builtComponents,
+        null,
+        2
+      )}\n`
+    : "";
 
   const prompt = `Modify the following existing CadIrDocument according to the user's engineering instruction.
 
 CRITICAL MODIFICATION RULES:
 - Preserve ALL existing stable "component_key" identifiers unless the user explicitly asks to delete or replace a component.
-- Do NOT alter unrelated components unnecessarily; update connected component transforms only when required to maintain clean assembly attachment/clearance.
+- Use "mate" (parent_key, parent_anchor, child_anchor, offset_mm) so attached components align flush with zero floating gaps.
+- Do NOT alter unrelated components unnecessarily.
 - Return the complete updated CadIrDocument JSON.
 
 Selected Component Context: ${params.selectedComponentKey ?? "entire assembly"}
-User Instruction: "${params.instruction}"
+User Instruction: "${params.instruction}"${spatialBlock}
 
 Current CadIrDocument:
 ${JSON.stringify(params.currentCadIr, null, 2)}`;
@@ -718,7 +807,7 @@ ${JSON.stringify(params.currentCadIr, null, 2)}`;
         profile_code: params.currentCadIr.profile_code,
         display_units: params.currentCadIr.display_units,
       }),
-    maxRepairAttempts: 2,
+    maxRepairAttempts: 1,
     temperature: 0.15,
   });
 
@@ -732,6 +821,7 @@ export async function correctCadIrFromValidation(params: {
   currentCadIr: CadIrDocument;
   validationReport?: ValidationReportPayload | null;
   cadEngineError?: string | null;
+  builtComponents?: SpatialComponentSnapshot[];
   attemptNumber: number;
 }): Promise<{ cadIr: CadIrDocument; modelId: string }> {
   const modelId = BEDROCK_MODELS.engineering();
@@ -739,6 +829,7 @@ export async function correctCadIrFromValidation(params: {
   const diagnostics = {
     attempt: params.attemptNumber,
     cad_engine_error: params.cadEngineError ?? null,
+    measured_component_bboxes: params.builtComponents ?? [],
     failed_or_warning_checks:
       params.validationReport?.checks.filter(
         (c) => c.status === "failed" || c.status === "warning"
@@ -747,8 +838,9 @@ export async function correctCadIrFromValidation(params: {
 
   const prompt = `Real OpenCascade / Trimesh geometry construction or DFM validation reported issues on attempt ${params.attemptNumber}.
 Fix ONLY the affected components/operations to resolve every critical failure while preserving the product's design intent and component_keys.
+For any floating or detached component, attach it using the relational "mate" field referencing its parent component!
 
-Real Diagnostics:
+Real Diagnostics & Measured OpenCascade Coordinates:
 ${JSON.stringify(diagnostics, null, 2)}
 
 Current CadIrDocument:

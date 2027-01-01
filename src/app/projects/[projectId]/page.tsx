@@ -699,6 +699,9 @@ export default function ProjectWorkspacePage() {
               currentCadIr: currentIr,
               validationReport,
               cadEngineError: !res.ok ? errMessage : null,
+              builtComponents: Array.isArray(data.components)
+                ? data.components
+                : useWorkspaceStore.getState().builtComponents,
               attemptNumber: attempt + 1,
             }),
           });

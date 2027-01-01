@@ -258,6 +258,7 @@ export function AiAssistantPanel({
             currentCadIr: cadIr,
             instruction: text,
             selectedComponentKey,
+            builtComponents: useWorkspaceStore.getState().builtComponents,
           }),
         });
         const data = await safeReadJson(res);

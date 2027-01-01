@@ -87,6 +87,8 @@ def process_cad_job(payload: dict[str, Any]) -> dict[str, Any]:
                     "y": bc.bbox_mm[1],
                     "z": bc.bbox_mm[2],
                 },
+                "bbox_min_mm": list(bc.bbox_min_mm),
+                "bbox_max_mm": list(bc.bbox_max_mm),
                 "volume_cm3": bc.volume_cm3,
                 "mass_g": bc.mass_g,
                 "warnings": bc.operation_warnings,

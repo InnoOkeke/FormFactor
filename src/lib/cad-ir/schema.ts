@@ -203,6 +203,29 @@ export const CadOperationSchema = z.discriminatedUnion("op", [
   ChamferOpSchema,
 ]);
 
+export const AnchorPointSchema = z.enum([
+  "center",
+  "top_center",
+  "bottom_center",
+  "front_center",
+  "rear_center",
+  "left_center",
+  "right_center",
+  "top_front",
+  "top_rear",
+  "bottom_front_left",
+  "bottom_front_right",
+  "bottom_rear_left",
+  "bottom_rear_right",
+]);
+
+export const ComponentMateSchema = z.object({
+  parent_key: z.string().regex(/^[a-z][a-z0-9_]{1,48}$/),
+  parent_anchor: AnchorPointSchema.default("top_center"),
+  child_anchor: AnchorPointSchema.default("bottom_center"),
+  offset_mm: Vec3Schema.default([0, 0, 0]),
+});
+
 export const CadComponentSchema = z.object({
   component_key: z
     .string()
@@ -220,6 +243,7 @@ export const CadComponentSchema = z.object({
       rotation_deg: Vec3Schema.default([0, 0, 0]),
     })
     .default({ position_mm: [0, 0, 0], rotation_deg: [0, 0, 0] }),
+  mate: ComponentMateSchema.optional(),
   parameters: z.array(NumericParameterSchema).default([]),
   operations: z.array(CadOperationSchema).min(1).max(40),
 });

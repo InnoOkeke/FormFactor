@@ -173,6 +173,10 @@ def _emit_component_fn(comp: CadComponent) -> list[str]:
         lines.append(f"    part = part.rotate((0, 0, 0), (0, 1, 0), {ry})")
     if rz:
         lines.append(f"    part = part.rotate((0, 0, 0), (0, 0, 1), {rz})")
+    if comp.mate is not None:
+        lines.append(
+            f"    # Relational mate: {comp.mate.child_anchor} -> {comp.mate.parent_key}.{comp.mate.parent_anchor} + offset {comp.mate.offset_mm}"
+        )
     if comp.transform.position_mm != (0.0, 0.0, 0.0):
         lines.append(f"    part = part.translate({comp.transform.position_mm})")
     lines.append("    return part")
