@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import {
@@ -30,6 +30,10 @@ export default function ProjectWorkspacePage() {
   const [project, setProject] = useState<ProjectRecord | null>(null);
   const [designId, setDesignId] = useState<string | null>(null);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const designIdRef = useRef<string | null>(null);
+  const conversationIdRef = useRef<string | null>(null);
+  const allConversationIdsRef = useRef<string[]>([]);
+  const ensurePromiseRef = useRef<Promise<{ designId: string | null; conversationId: string | null }> | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [savingNotice, setSavingNotice] = useState<string | null>(null);
   const [hasSavedInCloud, setHasSavedInCloud] = useState(false);
@@ -123,41 +127,46 @@ export default function ProjectWorkspacePage() {
         }
         if (active) setProject(proj as ProjectRecord);
 
-        // Fetch or lazily initialize primary design for this project
+        // Fetch ALL designs for this project so no earlier messages or versions are ever orphaned
         const { data: designs } = await backend
           .from("designs")
           .select("*")
           .eq("project_id", projectId)
-          .order("created_at", { ascending: true })
-          .limit(1);
+          .order("created_at", { ascending: true });
 
-        const existingDesign = designs?.[0] as { id: string } | undefined;
-        if (existingDesign) {
-          if (active) setDesignId(existingDesign.id);
+        const designList = (designs as Array<{ id: string }> | null) ?? [];
+        const primaryDesign = designList[0];
+        if (primaryDesign) {
+          const allDesignIds = designList.map((d) => d.id);
+          designIdRef.current = primaryDesign.id;
+          if (active) setDesignId(primaryDesign.id);
+
           const [{ data: latestVersions }, { data: convRows }] = await Promise.all([
             backend
               .from("design_versions")
               .select("*")
-              .eq("design_id", existingDesign.id)
-              .order("version_number", { ascending: false })
-              .limit(10),
+              .in("design_id", allDesignIds)
+              .order("created_at", { ascending: false })
+              .limit(15),
             backend
               .from("conversations")
               .select("id")
-              .eq("design_id", existingDesign.id)
-              .order("created_at", { ascending: true })
-              .limit(1),
+              .in("design_id", allDesignIds)
+              .order("created_at", { ascending: true }),
           ]);
 
-          const existingConv = convRows?.[0] as { id: string } | undefined;
-          if (existingConv && active) {
-            setConversationId(existingConv.id);
+          const convList = (convRows as Array<{ id: string }> | null) ?? [];
+          const primaryConv = convList[0];
+          allConversationIdsRef.current = convList.map((c) => c.id);
+          if (primaryConv && active) {
+            conversationIdRef.current = primaryConv.id;
+            setConversationId(primaryConv.id);
             const { data: msgRows } = await backend
               .from("conversation_messages")
               .select("id, role, content, model_id, structured_data, created_at")
-              .eq("conversation_id", existingConv.id)
+              .in("conversation_id", allConversationIdsRef.current)
               .order("created_at", { ascending: true })
-              .limit(100);
+              .limit(200);
             if (active && msgRows && msgRows.length > 0) {
               const typedMsgs = msgRows as Array<{
                 id: string;
@@ -290,35 +299,88 @@ export default function ProjectWorkspacePage() {
   }, [projectId, resetWorkspace, router, setCadIr]);
 
   const ensureDesignAndConversation = useCallback(async () => {
-    if (!isBackendConfigured() || !project) return { designId: null, conversationId: null };
-    const backend = getBackendClient();
-    let dId = designId;
-    if (!dId) {
-      const state = useWorkspaceStore.getState();
-      const { data: createdDesign } = await backend
-        .from("designs")
-        .insert({
-          project_id: project.id,
-          name: state.cadIr?.product_name || project.name,
-          category: state.cadIr?.category || null,
-        })
-        .select("id")
-        .single();
-      dId = (createdDesign as { id: string } | null)?.id ?? null;
-      if (dId) setDesignId(dId);
+    if (!isBackendConfigured() || !project) {
+      return { designId: null, conversationId: null };
     }
-    let cId = conversationId;
-    if (dId && !cId) {
-      const { data: createdConv } = await backend
-        .from("conversations")
-        .insert({ design_id: dId, title: project.name })
-        .select("id")
-        .single();
-      cId = (createdConv as { id: string } | null)?.id ?? null;
-      if (cId) setConversationId(cId);
+    if (designIdRef.current && conversationIdRef.current) {
+      return {
+        designId: designIdRef.current,
+        conversationId: conversationIdRef.current,
+      };
     }
-    return { designId: dId, conversationId: cId };
-  }, [conversationId, designId, project]);
+    // Deduplicate concurrent calls so user + assistant messages NEVER split across two designs/conversations
+    if (ensurePromiseRef.current) {
+      return ensurePromiseRef.current;
+    }
+
+    const work = (async () => {
+      const backend = getBackendClient();
+      let dId = designIdRef.current;
+      if (!dId) {
+        // Always check Postgres first before inserting
+        const { data: existingDesigns } = await backend
+          .from("designs")
+          .select("id")
+          .eq("project_id", project.id)
+          .order("created_at", { ascending: true })
+          .limit(1);
+        dId = (existingDesigns?.[0] as { id: string } | undefined)?.id ?? null;
+
+        if (!dId) {
+          const state = useWorkspaceStore.getState();
+          const { data: createdDesign } = await backend
+            .from("designs")
+            .insert({
+              project_id: project.id,
+              name: state.cadIr?.product_name || project.name,
+              category: state.cadIr?.category || null,
+            })
+            .select("id")
+            .single();
+          dId = (createdDesign as { id: string } | null)?.id ?? null;
+        }
+        if (dId) {
+          designIdRef.current = dId;
+          setDesignId(dId);
+        }
+      }
+
+      let cId = conversationIdRef.current;
+      if (dId && !cId) {
+        const { data: existingConvs } = await backend
+          .from("conversations")
+          .select("id")
+          .eq("design_id", dId)
+          .order("created_at", { ascending: true })
+          .limit(1);
+        cId = (existingConvs?.[0] as { id: string } | undefined)?.id ?? null;
+
+        if (!cId) {
+          const { data: createdConv } = await backend
+            .from("conversations")
+            .insert({ design_id: dId, title: project.name })
+            .select("id")
+            .single();
+          cId = (createdConv as { id: string } | null)?.id ?? null;
+        }
+        if (cId) {
+          conversationIdRef.current = cId;
+          if (!allConversationIdsRef.current.includes(cId)) {
+            allConversationIdsRef.current = [...allConversationIdsRef.current, cId];
+          }
+          setConversationId(cId);
+        }
+      }
+      return { designId: dId, conversationId: cId };
+    })();
+
+    ensurePromiseRef.current = work;
+    try {
+      return await work;
+    } finally {
+      ensurePromiseRef.current = null;
+    }
+  }, [project]);
 
   const handlePersistMessage = useCallback(
     async (msg: {
@@ -347,13 +409,19 @@ export default function ProjectWorkspacePage() {
   );
 
   const handleResetChat = useCallback(async () => {
-    if (isBackendConfigured() && conversationId) {
+    const convIds =
+      allConversationIdsRef.current.length > 0
+        ? allConversationIdsRef.current
+        : conversationIdRef.current
+          ? [conversationIdRef.current]
+          : [];
+    if (isBackendConfigured() && convIds.length > 0) {
       try {
         const backend = getBackendClient();
         await backend
           .from("conversation_messages")
           .delete()
-          .eq("conversation_id", conversationId);
+          .in("conversation_id", convIds);
       } catch {
         // Still clear local UI state even if delete fails
       }
@@ -367,7 +435,7 @@ export default function ProjectWorkspacePage() {
       jobStatus: "idle",
       jobError: null,
     });
-  }, [conversationId]);
+  }, []);
 
   const persistVersionToPostgres = useCallback(
     async (summary?: string) => {
@@ -384,29 +452,28 @@ export default function ProjectWorkspacePage() {
 
       try {
         const backend = getBackendClient();
-        let targetDesignId = designId;
+        const { designId: targetDesignId } = await ensureDesignAndConversation();
         if (!targetDesignId) {
-          const { data: createdDesign, error: dErr } = await backend
-            .from("designs")
-            .insert({
-              project_id: project.id,
-              name: state.cadIr.product_name,
-              category: state.cadIr.category,
-            })
-            .select()
-            .single();
-          if (dErr || !createdDesign) {
-            throw new Error(dErr?.message || "Failed to create design record.");
-          }
-          targetDesignId = (createdDesign as { id: string }).id;
-          setDesignId(targetDesignId);
+          throw new Error("Failed to resolve design record.");
         }
+
+        // Compute conflict-free next version_number from Postgres
+        const { data: latestDbVer } = await backend
+          .from("design_versions")
+          .select("version_number")
+          .eq("design_id", targetDesignId)
+          .order("version_number", { ascending: false })
+          .limit(1);
+        const highestDbVersion = Number(
+          (latestDbVer?.[0] as { version_number?: number } | undefined)?.version_number ?? 0
+        );
+        const nextVersionNumber = Math.max(snap.versionNumber, highestDbVersion + 1);
 
         const { data: versionRow, error: vErr } = await backend
           .from("design_versions")
           .insert({
             design_id: targetDesignId,
-            version_number: snap.versionNumber,
+            version_number: nextVersionNumber,
             summary: snap.summary,
             units: state.cadIr.display_units,
             manufacturing_process: state.cadIr.manufacturing_process,
@@ -422,10 +489,17 @@ export default function ProjectWorkspacePage() {
 
         if (vErr) throw new Error(vErr.message);
 
+        useWorkspaceStore.setState({ activeVersionNumber: nextVersionNumber });
+
         const versionId = (versionRow as { id: string }).id;
         await backend
           .from("designs")
-          .update({ active_version_id: versionId, updated_at: new Date().toISOString() })
+          .update({
+            name: state.cadIr.product_name,
+            category: state.cadIr.category,
+            active_version_id: versionId,
+            updated_at: new Date().toISOString(),
+          })
           .eq("id", targetDesignId);
 
         if (state.cadIr.components.length > 0) {
@@ -495,7 +569,7 @@ export default function ProjectWorkspacePage() {
         });
 
         setHasSavedInCloud(true);
-        setSavingNotice(`Saved v${snap.versionNumber} to cloud`);
+        setSavingNotice(`Saved v${nextVersionNumber} to cloud`);
         setTimeout(() => setSavingNotice(null), 2500);
       } catch (err) {
         setSavingNotice(
@@ -503,7 +577,7 @@ export default function ProjectWorkspacePage() {
         );
       }
     },
-    [designId, project, saveVersionSnapshot]
+    [ensureDesignAndConversation, project, saveVersionSnapshot]
   );
 
   const handleRunCadBuild = useCallback(
@@ -868,6 +942,7 @@ export default function ProjectWorkspacePage() {
             projectProcess={project?.default_process ?? "fdm"}
             onRunCadBuild={handleRunCadBuild}
             onPersistMessage={handlePersistMessage}
+            onSaveCadIrDraft={persistVersionToPostgres}
             onResetChat={handleResetChat}
           />
         </div>

@@ -15,6 +15,7 @@ import {
   X,
 } from "lucide-react";
 import { MANUFACTURING_PROFILES } from "@/lib/materials-catalog";
+import type { ProductInterpretation } from "@/lib/cad-ir/schema";
 import type { ManufacturingProcess, UnitSystem } from "@/lib/database.types";
 import { useWorkspaceStore } from "@/store/workspace-store";
 
@@ -45,6 +46,7 @@ interface AiAssistantPanelProps {
     modelId?: string | null;
     structuredData?: Record<string, unknown> | null;
   }) => Promise<void>;
+  onSaveCadIrDraft?: (summary?: string) => Promise<void>;
   onResetChat?: () => Promise<void>;
 }
 
@@ -80,6 +82,7 @@ export function AiAssistantPanel({
   projectProcess,
   onRunCadBuild,
   onPersistMessage,
+  onSaveCadIrDraft,
   onResetChat,
 }: AiAssistantPanelProps) {
   const cadIr = useWorkspaceStore((s) => s.cadIr);
@@ -99,7 +102,6 @@ export function AiAssistantPanel({
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
-  const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
 
   const draftStorageKey = projectId ? `formfactor:draft:${projectId}` : null;
   const initialDraft = (projectDescription || "").trim();
@@ -265,7 +267,7 @@ export function AiAssistantPanel({
         const nextIr = data.cadIr as NonNullable<typeof cadIr>;
         const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
         setCadIr(nextIr, true);
-        saveVersionSnapshot(`AI edit: ${text.slice(0, 60)}`);
+        void onSaveCadIrDraft?.(`AI edit: ${text.slice(0, 60)}`);
         const editMsg = `Updated CAD IR (${nextIr.components.length} components). Triggering OpenCascade B-Rep rebuild & DFM validation…`;
         addMessage({
           role: "assistant",
@@ -373,7 +375,7 @@ export function AiAssistantPanel({
       const nextIr = data.cadIr as NonNullable<typeof cadIr>;
       const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
       setCadIr(nextIr, true);
-      saveVersionSnapshot(`Initial CAD IR: ${nextIr.product_name}`);
+      void onSaveCadIrDraft?.(`Initial CAD IR: ${nextIr.product_name}`);
       const planMsg = `Compiled validated CAD IR v${nextIr.schema_version} with ${nextIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`;
       addMessage({
         role: "assistant",
@@ -560,6 +562,90 @@ export function AiAssistantPanel({
             <p className="text-[var(--text-secondary)] leading-relaxed whitespace-pre-wrap">
               {referenceImageAnalysis}
             </p>
+          </div>
+        )}
+
+        {/* Resume Stage 2 Spec Review if an older conversation exists without a persisted spec card */}
+        {messages.length > 0 && !interpretation && !cadIr && (
+          <div className="border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 space-y-2">
+            <div className="text-[10px] font-tech font-semibold text-[#FF7139]">
+              CONTINUE FROM CONVERSATION
+            </div>
+            <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
+              Your conversation history is restored. Click below to regenerate the Stage 2 Spec Review card and build your 3D CAD assembly without re-typing.
+            </p>
+            <button
+              type="button"
+              disabled={isBusy}
+              onClick={async () => {
+                if (isBusy) return;
+                const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+                const seedText =
+                  lastUserMsg?.content || (projectDescription || projectName || "").trim();
+                if (!seedText) return;
+                setJobStatus("interpreting", null);
+                try {
+                  const selectedProfile = MANUFACTURING_PROFILES.find(
+                    (p) => p.code === profileCode
+                  );
+                  const res = await fetch("/api/ai/interpret", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({
+                      description: seedText,
+                      preferredUnits: units,
+                      preferredProcess: selectedProfile?.process ?? projectProcess,
+                      conversationHistory: messages
+                        .filter((m) => m.role === "user" || m.role === "assistant")
+                        .map((m) => ({
+                          role: m.role as "user" | "assistant",
+                          content: m.content,
+                        })),
+                    }),
+                  });
+                  const data = await safeReadJson(res);
+                  if (!res.ok) {
+                    throw new Error(String(data.error || `Failed (HTTP ${res.status})`));
+                  }
+                  const nextInterpretation = data.interpretation as ProductInterpretation;
+                  setInterpretation(nextInterpretation, null);
+                  setJobStatus(
+                    nextInterpretation.ready_for_cad_plan
+                      ? "idle"
+                      : "awaiting_clarification",
+                    null
+                  );
+                  const modelTag = typeof data.modelId === "string" ? data.modelId : null;
+                  addMessage({
+                    role: "assistant",
+                    modelId: modelTag,
+                    content: nextInterpretation.assistant_reply,
+                  });
+                  void onPersistMessage?.({
+                    role: "assistant",
+                    modelId: modelTag,
+                    content: nextInterpretation.assistant_reply,
+                    structuredData: {
+                      interpretation: nextInterpretation,
+                      referenceImageAnalysis: null,
+                    },
+                  });
+                } catch (err) {
+                  const msg =
+                    err instanceof Error ? err.message : "Failed to resume spec review.";
+                  setJobStatus("failed", msg);
+                  addMessage({ role: "system", content: `Error: ${msg}` });
+                }
+              }}
+              className="w-full py-2 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-50 flex items-center justify-center gap-1.5 cursor-pointer"
+            >
+              {isBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5" />
+              )}
+              <span>Resume Spec Review &amp; Continue</span>
+            </button>
           </div>
         )}
 
