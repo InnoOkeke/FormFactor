@@ -83,9 +83,41 @@ function emitOp(op: CadOperation, idx: number): string[] {
     }
     case "extrude_polygon": {
       const pts = op.points_2d_mm.map(([x, y]) => `(${x}, ${y})`).join(", ");
+      const ext = op.centered ? `${op.height_mm / 2}, both=True` : `${op.height_mm}`;
       lines.push(
-        `    part = cq.Workplane('${op.plane}').polyline([${pts}]).close().extrude(${op.height_mm})`
+        `    part = cq.Workplane('${op.plane}').polyline([${pts}]).close().extrude(${ext})`
       );
+      if (op.offset_mm.some((v) => v !== 0)) {
+        lines.push(`    part = part.translate((${op.offset_mm.join(", ")}))`);
+      }
+      break;
+    }
+    case "extrude_spline": {
+      const pts = op.points_2d_mm.map(([x, y]) => `(${x}, ${y})`).join(", ");
+      const ext = op.centered ? `${op.height_mm / 2}, both=True` : `${op.height_mm}`;
+      lines.push(
+        `    part = cq.Workplane('${op.plane}').spline([${pts}], periodic=True).close().extrude(${ext})`
+      );
+      if (op.offset_mm.some((v) => v !== 0)) {
+        lines.push(`    part = part.translate((${op.offset_mm.join(", ")}))`);
+      }
+      break;
+    }
+    case "loft_sections": {
+      const plane = axisPlane(op.axis);
+      const sorted = [...op.sections].sort((a, b) => a.offset_mm - b.offset_mm);
+      lines.push(`    part = cq.Workplane('${plane}')`);
+      let prev = 0;
+      for (const sec of sorted) {
+        const delta = Number((sec.offset_mm - prev).toFixed(3));
+        prev = sec.offset_mm;
+        const pts = sec.points_2d_mm.map(([x, y]) => `(${x}, ${y})`).join(", ");
+        const curve = sec.smooth
+          ? `spline([${pts}], periodic=True)`
+          : `polyline([${pts}])`;
+        lines.push(`    part = part.workplane(offset=${delta}).${curve}.close()`);
+      }
+      lines.push(`    part = part.loft(combine=True, ruled=${op.ruled ? "True" : "False"})`);
       if (op.offset_mm.some((v) => v !== 0)) {
         lines.push(`    part = part.translate((${op.offset_mm.join(", ")}))`);
       }

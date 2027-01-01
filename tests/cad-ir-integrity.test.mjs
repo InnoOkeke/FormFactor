@@ -15,6 +15,8 @@ test("TypeScript and Python CAD IR schemas enforce identical allowlisted operati
     "cone",
     "sphere",
     "extrude_polygon",
+    "extrude_spline",
+    "loft_sections",
     "revolve_profile",
     "cut_box",
     "cut_cylinder",

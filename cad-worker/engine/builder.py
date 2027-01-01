@@ -103,6 +103,18 @@ def _has_valid_solid(wp: cq.Workplane) -> bool:
         return False
 
 
+def _clean_2d_loop(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Remove consecutive duplicate points and redundant closing duplicate for OpenCascade wires/splines."""
+    cleaned: list[tuple[float, float]] = []
+    for x, y in points:
+        pt = (float(x), float(y))
+        if not cleaned or (abs(pt[0] - cleaned[-1][0]) > 1e-4 or abs(pt[1] - cleaned[-1][1]) > 1e-4):
+            cleaned.append(pt)
+    if len(cleaned) > 1 and abs(cleaned[0][0] - cleaned[-1][0]) <= 1e-4 and abs(cleaned[0][1] - cleaned[-1][1]) <= 1e-4:
+        cleaned.pop()
+    return cleaned
+
+
 def _apply_operation(
     part: cq.Workplane | None,
     op: CadOperation,
@@ -143,12 +155,87 @@ def _apply_operation(
         return wp if part is None else part.union(wp)
 
     if op.op == "extrude_polygon":
-        wp = (
-            cq.Workplane(op.plane)
-            .polyline([(float(x), float(y)) for x, y in op.points_2d_mm])
-            .close()
-            .extrude(op.height_mm)
-        )
+        pts = _clean_2d_loop(op.points_2d_mm)
+        if len(pts) < 3:
+            raise ValueError(f"extrude_polygon on '{component_key}' needs at least 3 distinct points.")
+        base_wp = cq.Workplane(op.plane).polyline(pts).close()
+        wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
+        if op.offset_mm != (0.0, 0.0, 0.0):
+            wp = wp.translate(op.offset_mm)
+        return wp if part is None else part.union(wp)
+
+    if op.op == "extrude_spline":
+        pts = _clean_2d_loop(op.points_2d_mm)
+        if len(pts) < 3:
+            raise ValueError(f"extrude_spline on '{component_key}' needs at least 3 distinct points.")
+        try:
+            base_wp = cq.Workplane(op.plane).spline(pts, periodic=True).close()
+            wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
+            if not _has_valid_solid(wp):
+                raise ValueError("Spline extrusion produced zero solid volume.")
+        except Exception as exc:
+            warnings.append(
+                f"Smooth periodic spline on '{component_key}' fell back to polygon profile: {exc}"
+            )
+            base_wp = cq.Workplane(op.plane).polyline(pts).close()
+            wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
+        if op.offset_mm != (0.0, 0.0, 0.0):
+            wp = wp.translate(op.offset_mm)
+        return wp if part is None else part.union(wp)
+
+    if op.op == "loft_sections":
+        plane = _axis_plane(op.axis)
+        sorted_secs = sorted(op.sections, key=lambda s: s.offset_mm)
+        # Keep only strictly increasing section offsets (>= 0.1 mm separation)
+        unique_secs = []
+        for sec in sorted_secs:
+            pts = _clean_2d_loop(sec.points_2d_mm)
+            if len(pts) < 3:
+                continue
+            if not unique_secs or abs(sec.offset_mm - unique_secs[-1][0]) >= 0.1:
+                unique_secs.append((float(sec.offset_mm), pts, bool(sec.smooth)))
+        if len(unique_secs) < 2:
+            raise ValueError(
+                f"loft_sections on '{component_key}' needs at least 2 sections with distinct offset_mm values."
+            )
+
+        def _build_loft(use_smooth: bool, use_ruled: bool) -> cq.Workplane:
+            loft_wp = cq.Workplane(plane)
+            prev_off = 0.0
+            for off_mm, pts, sec_smooth in unique_secs:
+                delta = off_mm - prev_off
+                prev_off = off_mm
+                loft_wp = loft_wp.workplane(offset=delta)
+                if use_smooth and sec_smooth:
+                    loft_wp = loft_wp.spline(pts, periodic=True).close()
+                else:
+                    loft_wp = loft_wp.polyline(pts).close()
+            return loft_wp.loft(combine=True, ruled=use_ruled)
+
+        wp = None
+        for attempt_smooth, attempt_ruled in (
+            (True, op.ruled),
+            (False, op.ruled),
+            (False, True),
+        ):
+            try:
+                candidate = _build_loft(attempt_smooth, attempt_ruled)
+                if _has_valid_solid(candidate):
+                    wp = candidate
+                    if not attempt_smooth and any(s[2] for s in unique_secs):
+                        warnings.append(
+                            f"Loft on '{component_key}' used polyline cross-sections for watertight stability."
+                        )
+                    break
+            except Exception:
+                continue
+
+        if wp is None:
+            raise ValueError(
+                f"loft_sections failed to produce a valid watertight solid on '{component_key}'. "
+                f"Ensure every section has consistent counter-clockwise point ordering and non-intersecting loops."
+            )
+
         if op.offset_mm != (0.0, 0.0, 0.0):
             wp = wp.translate(op.offset_mm)
         return wp if part is None else part.union(wp)

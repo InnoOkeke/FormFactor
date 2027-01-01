@@ -26,7 +26,7 @@ const ibmPlexMono = IBM_Plex_Mono({
 
 export const metadata: Metadata = {
   metadataBase: new URL(
-    process.env.NEXT_PUBLIC_SITE_URL || "https://formfactor.amplify.app"
+    process.env.NEXT_PUBLIC_SITE_URL || "https://formfactor.giogames.fun"
   ),
   title: "FormFactor — AI-Powered Product Engineering & Manufacturing Platform",
   description:

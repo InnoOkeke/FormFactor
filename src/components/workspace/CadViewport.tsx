@@ -3,7 +3,16 @@
 import React, { Suspense, useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { Canvas, useThree } from "@react-three/fiber";
-import { Edges, Grid, Html, OrbitControls, useGLTF } from "@react-three/drei";
+import {
+  ContactShadows,
+  Edges,
+  Environment,
+  Grid,
+  Html,
+  Lightformer,
+  OrbitControls,
+  useGLTF,
+} from "@react-three/drei";
 import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import {
   Box,
@@ -56,22 +65,106 @@ function materialPbrProps(materialCode: string) {
 
 function buildExtrudedGeometry(
   points2d: [number, number][],
-  heightMm: number
+  heightMm: number,
+  plane: "XY" | "XZ" | "YZ" = "XY",
+  centered = false,
+  smooth = false
 ): THREE.ExtrudeGeometry {
+  const pts = points2d.map(([x, y]) => new THREE.Vector2(x * MM_TO_SCENE, y * MM_TO_SCENE));
   const shape = new THREE.Shape();
-  points2d.forEach(([x, y], idx) => {
-    const sx = x * MM_TO_SCENE;
-    const sy = y * MM_TO_SCENE;
-    if (idx === 0) shape.moveTo(sx, sy);
-    else shape.lineTo(sx, sy);
-  });
+  if (smooth && pts.length >= 3) {
+    const curve = new THREE.SplineCurve([...pts, pts[0]]);
+    const sampled = curve.getPoints(Math.min(96, pts.length * 10));
+    sampled.forEach((p, idx) => {
+      if (idx === 0) shape.moveTo(p.x, p.y);
+      else shape.lineTo(p.x, p.y);
+    });
+  } else {
+    pts.forEach((p, idx) => {
+      if (idx === 0) shape.moveTo(p.x, p.y);
+      else shape.lineTo(p.x, p.y);
+    });
+  }
   shape.closePath();
+  const depth = heightMm * MM_TO_SCENE;
   const geom = new THREE.ExtrudeGeometry(shape, {
-    depth: heightMm * MM_TO_SCENE,
+    depth,
     bevelEnabled: false,
   });
-  // Rotate from XY+Z into Three.js Y-up
-  geom.rotateX(-Math.PI / 2);
+  if (centered) {
+    geom.translate(0, 0, -depth / 2);
+  }
+  // Map CAD plane (Z-up) into Three.js (Y-up: X->X, Z->Y, Y->-Z)
+  if (plane === "XY") {
+    geom.rotateX(-Math.PI / 2);
+  } else if (plane === "YZ") {
+    geom.rotateY(Math.PI / 2);
+  }
+  return geom;
+}
+
+function buildLoftPreviewGeometry(
+  axis: "X" | "Y" | "Z",
+  sections: Array<{ offset_mm: number; points_2d_mm: [number, number][]; smooth?: boolean }>
+): THREE.BufferGeometry {
+  const sorted = [...sections].sort((a, b) => a.offset_mm - b.offset_mm);
+  const SAMPLES = 36;
+
+  const rings: THREE.Vector3[][] = sorted.map((sec) => {
+    const raw = sec.points_2d_mm.map(([u, v]) => new THREE.Vector2(u * MM_TO_SCENE, v * MM_TO_SCENE));
+    let sampled: THREE.Vector2[];
+    if (sec.smooth !== false && raw.length >= 3) {
+      const curve = new THREE.SplineCurve([...raw, raw[0]]);
+      sampled = curve.getSpacedPoints(SAMPLES).slice(0, SAMPLES);
+    } else {
+      const path = new THREE.Path();
+      raw.forEach((p, i) => (i === 0 ? path.moveTo(p.x, p.y) : path.lineTo(p.x, p.y)));
+      path.closePath();
+      sampled = path.getSpacedPoints(SAMPLES).slice(0, SAMPLES);
+    }
+    const off = sec.offset_mm * MM_TO_SCENE;
+    return sampled.map((p) => {
+      // Convert CAD (x,y,z) -> Three.js (x, z, -y)
+      if (axis === "Z") return new THREE.Vector3(p.x, off, -p.y);
+      if (axis === "X") return new THREE.Vector3(off, p.y, -p.x);
+      return new THREE.Vector3(p.x, p.y, -off);
+    });
+  });
+
+  const positions: number[] = [];
+  const pushTri = (a: THREE.Vector3, b: THREE.Vector3, c: THREE.Vector3) => {
+    positions.push(a.x, a.y, a.z, b.x, b.y, b.z, c.x, c.y, c.z);
+  };
+
+  for (let r = 0; r < rings.length - 1; r++) {
+    const ringA = rings[r];
+    const ringB = rings[r + 1];
+    for (let i = 0; i < SAMPLES; i++) {
+      const next = (i + 1) % SAMPLES;
+      pushTri(ringA[i], ringA[next], ringB[next]);
+      pushTri(ringA[i], ringB[next], ringB[i]);
+    }
+  }
+
+  // Cap start and end sections
+  const capRing = (ring: THREE.Vector3[], reverse: boolean) => {
+    const center = new THREE.Vector3();
+    ring.forEach((v) => center.add(v));
+    center.divideScalar(ring.length);
+    for (let i = 0; i < ring.length; i++) {
+      const next = (i + 1) % ring.length;
+      if (reverse) pushTri(center, ring[next], ring[i]);
+      else pushTri(center, ring[i], ring[next]);
+    }
+  };
+  if (rings.length >= 2) {
+    capRing(rings[0], true);
+    capRing(rings[rings.length - 1], false);
+  }
+
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  geom.computeVertexNormals();
   return geom;
 }
 
@@ -89,31 +182,38 @@ function CameraRig({
   preset,
   nonce,
   controlsRef,
+  boundingBoxMm,
 }: {
   preset: CameraPreset;
   nonce: number;
   controlsRef: React.RefObject<OrbitControlsImpl | null>;
+  boundingBoxMm: { x: number; y: number; z: number } | null;
 }) {
   const { camera } = useThree();
 
   useEffect(() => {
-    const dist = 3.2;
+    const maxDimMm = boundingBoxMm
+      ? Math.max(boundingBoxMm.x, boundingBoxMm.y, boundingBoxMm.z, 80)
+      : 180;
+    const dist = Math.max(1.8, Math.min(8.5, maxDimMm * MM_TO_SCENE * 1.95));
+    const targetY = boundingBoxMm ? Math.max(0.25, (boundingBoxMm.z * MM_TO_SCENE) * 0.45) : 0.65;
+
     const targets: Record<CameraPreset, [number, number, number]> = {
-      iso: [dist * 0.8, dist * 0.72, dist * 0.85],
-      front: [0, 0.9, dist],
-      side: [dist, 0.9, 0],
-      top: [0.001, dist * 1.15, 0.001],
-      fit: [dist * 0.85, dist * 0.75, dist * 0.9],
+      iso: [dist * 0.82, targetY + dist * 0.56, dist * 0.86],
+      front: [0, targetY + dist * 0.12, dist * 1.1],
+      side: [dist * 1.1, targetY + dist * 0.12, 0],
+      top: [0.001, targetY + dist * 1.25, 0.001],
+      fit: [dist * 0.86, targetY + dist * 0.58, dist * 0.9],
     };
     const pos = targets[preset];
     camera.position.set(pos[0], pos[1], pos[2]);
     if (controlsRef.current) {
-      controlsRef.current.target.set(0, 0.7, 0);
+      controlsRef.current.target.set(0, targetY, 0);
       controlsRef.current.update();
     } else {
-      camera.lookAt(0, 0.7, 0);
+      camera.lookAt(0, targetY, 0);
     }
-  }, [camera, preset, nonce, controlsRef]);
+  }, [camera, preset, nonce, controlsRef, boundingBoxMm]);
 
   return null;
 }
@@ -126,10 +226,17 @@ function RealGlbAssembly({
   clippingPlanes: THREE.Plane[];
 }) {
   const gltf = useGLTF(glbUrl);
+  const cadIr = useWorkspaceStore((s) => s.cadIr);
   const selectedKey = useWorkspaceStore((s) => s.selectedComponentKey);
   const isolatedKey = useWorkspaceStore((s) => s.isolatedComponentKey);
   const renderMode = useWorkspaceStore((s) => s.renderMode);
   const selectComponent = useWorkspaceStore((s) => s.selectComponent);
+
+  const componentMaterials = useMemo(() => {
+    const map = new Map<string, string>();
+    cadIr?.components.forEach((c) => map.set(c.component_key, c.material_code));
+    return map;
+  }, [cadIr]);
 
   const meshes = useMemo(() => {
     const items: Array<{ name: string; geometry: THREE.BufferGeometry; color: THREE.Color }> = [];
@@ -153,6 +260,7 @@ function RealGlbAssembly({
         const isSelected = selectedKey === item.name;
         const isHidden = isolatedKey !== null && isolatedKey !== item.name;
         if (isHidden) return null;
+        const pbr = materialPbrProps(componentMaterials.get(item.name) ?? "pla");
 
         return (
           <mesh
@@ -167,8 +275,11 @@ function RealGlbAssembly({
           >
             <meshStandardMaterial
               color={item.color}
-              metalness={0.28}
-              roughness={0.48}
+              metalness={pbr.metalness}
+              roughness={pbr.roughness}
+              transparent={pbr.transparent}
+              opacity={pbr.opacity}
+              envMapIntensity={1.1}
               wireframe={renderMode === "wireframe"}
               clippingPlanes={clippingPlanes}
               side={THREE.DoubleSide}
@@ -204,7 +315,25 @@ function RenderSingleOp({
 
   const customGeom = useMemo(() => {
     if (op.op === "extrude_polygon") {
-      return buildExtrudedGeometry(op.points_2d_mm, op.height_mm);
+      return buildExtrudedGeometry(
+        op.points_2d_mm,
+        op.height_mm,
+        op.plane,
+        Boolean(op.centered),
+        false
+      );
+    }
+    if (op.op === "extrude_spline") {
+      return buildExtrudedGeometry(
+        op.points_2d_mm,
+        op.height_mm,
+        op.plane,
+        Boolean(op.centered),
+        true
+      );
+    }
+    if (op.op === "loft_sections") {
+      return buildLoftPreviewGeometry(op.axis, op.sections);
     }
     if (op.op === "revolve_profile") {
       return buildLatheGeometry(op.points_2d_mm, op.angle_deg);
@@ -392,7 +521,13 @@ function RenderSingleOp({
     );
   }
 
-  if ((op.op === "extrude_polygon" || op.op === "revolve_profile") && customGeom) {
+  if (
+    (op.op === "extrude_polygon" ||
+      op.op === "extrude_spline" ||
+      op.op === "loft_sections" ||
+      op.op === "revolve_profile") &&
+    customGeom
+  ) {
     return (
       <mesh
         geometry={customGeom}
@@ -743,9 +878,52 @@ export function CadViewport() {
             onPointerMissed={() => selectComponent(null)}
           >
             <color attach="background" args={[isDark ? "#171A1F" : "#F5F4F0"]} />
-            <ambientLight intensity={isDark ? 0.65 : 0.8} />
-            <directionalLight position={[5, 8, 5]} intensity={1.25} castShadow />
-            <directionalLight position={[-4, 3, -5]} intensity={0.45} />
+            <ambientLight intensity={isDark ? 0.35 : 0.55} />
+            <directionalLight
+              position={[5, 9, 6]}
+              intensity={1.35}
+              castShadow
+              shadow-mapSize-width={1024}
+              shadow-mapSize-height={1024}
+            />
+            <directionalLight position={[-5, 4, -5]} intensity={0.5} />
+
+            {/* Procedural CSP-safe Studio Softbox Reflections (no external HDR fetches) */}
+            <Environment resolution={256} frames={1}>
+              <Lightformer
+                form="rect"
+                intensity={2.2}
+                position={[0, 6, 2]}
+                rotation={[Math.PI / 2, 0, 0]}
+                scale={[8, 4, 1]}
+                color="#FFFFFF"
+              />
+              <Lightformer
+                form="rect"
+                intensity={1.4}
+                position={[-6, 3, -3]}
+                rotation={[0, Math.PI / 3, 0]}
+                scale={[5, 3, 1]}
+                color="#DCE6F0"
+              />
+              <Lightformer
+                form="rect"
+                intensity={0.9}
+                position={[6, 2, -4]}
+                rotation={[0, -Math.PI / 3, 0]}
+                scale={[5, 2.5, 1]}
+                color="#FFF3E8"
+              />
+            </Environment>
+
+            <ContactShadows
+              position={[0, 0.002, 0]}
+              opacity={isDark ? 0.55 : 0.32}
+              scale={10}
+              blur={2.2}
+              far={3.5}
+              color="#0D1014"
+            />
 
             <Grid
               args={[10, 10]}
@@ -760,7 +938,12 @@ export function CadViewport() {
             />
             <axesHelper args={[0.8]} />
 
-            <CameraRig preset={cameraPreset} nonce={cameraNonce} controlsRef={controlsRef} />
+            <CameraRig
+              preset={cameraPreset}
+              nonce={cameraNonce}
+              controlsRef={controlsRef}
+              boundingBoxMm={boundingBoxMm}
+            />
             <OrbitControls ref={controlsRef} makeDefault enableDamping dampingFactor={0.08} />
 
             <Suspense fallback={null}>

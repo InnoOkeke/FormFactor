@@ -89,6 +89,30 @@ class ExtrudePolygonOp(BaseModel):
     plane: Plane = "XY"
     points_2d_mm: list[Point2D] = Field(min_length=3, max_length=64)
     height_mm: float = Field(gt=0, le=2000)
+    centered: bool = False
+    offset_mm: Vec3 = (0.0, 0.0, 0.0)
+
+
+class ExtrudeSplineOp(BaseModel):
+    op: Literal["extrude_spline"]
+    plane: Plane = "XY"
+    points_2d_mm: list[Point2D] = Field(min_length=3, max_length=64)
+    height_mm: float = Field(gt=0, le=2000)
+    centered: bool = True
+    offset_mm: Vec3 = (0.0, 0.0, 0.0)
+
+
+class LoftSection(BaseModel):
+    offset_mm: float = Field(ge=-1000, le=1000)
+    points_2d_mm: list[Point2D] = Field(min_length=3, max_length=48)
+    smooth: bool = True
+
+
+class LoftSectionsOp(BaseModel):
+    op: Literal["loft_sections"]
+    axis: Axis = "Z"
+    ruled: bool = False
+    sections: list[LoftSection] = Field(min_length=2, max_length=12)
     offset_mm: Vec3 = (0.0, 0.0, 0.0)
 
 
@@ -160,6 +184,8 @@ CadOperation = Annotated[
         ConeOp,
         SphereOp,
         ExtrudePolygonOp,
+        ExtrudeSplineOp,
+        LoftSectionsOp,
         RevolveProfileOp,
         CutBoxOp,
         CutCylinderOp,

@@ -64,9 +64,34 @@ def _emit_op(op: CadOperation, idx: int) -> list[str]:
 
     elif op.op == "extrude_polygon":
         pts = ", ".join(f"({x}, {y})" for x, y in op.points_2d_mm)
+        ext = f"{op.height_mm / 2.0}, both=True" if op.centered else f"{op.height_mm}"
         lines.append(
-            f"    part = cq.Workplane('{op.plane}').polyline([{pts}]).close().extrude({op.height_mm})"
+            f"    part = cq.Workplane('{op.plane}').polyline([{pts}]).close().extrude({ext})"
         )
+        if op.offset_mm != (0.0, 0.0, 0.0):
+            lines.append(f"    part = part.translate({op.offset_mm})")
+
+    elif op.op == "extrude_spline":
+        pts = ", ".join(f"({x}, {y})" for x, y in op.points_2d_mm)
+        ext = f"{op.height_mm / 2.0}, both=True" if op.centered else f"{op.height_mm}"
+        lines.append(
+            f"    part = cq.Workplane('{op.plane}').spline([{pts}], periodic=True).close().extrude({ext})"
+        )
+        if op.offset_mm != (0.0, 0.0, 0.0):
+            lines.append(f"    part = part.translate({op.offset_mm})")
+
+    elif op.op == "loft_sections":
+        plane = _axis_plane(op.axis)
+        sorted_secs = sorted(op.sections, key=lambda s: s.offset_mm)
+        lines.append(f"    part = cq.Workplane('{plane}')")
+        prev = 0.0
+        for sec in sorted_secs:
+            delta = round(sec.offset_mm - prev, 3)
+            prev = sec.offset_mm
+            pts = ", ".join(f"({x}, {y})" for x, y in sec.points_2d_mm)
+            curve = f"spline([{pts}], periodic=True)" if sec.smooth else f"polyline([{pts}])"
+            lines.append(f"    part = part.workplane(offset={delta}).{curve}.close()")
+        lines.append(f"    part = part.loft(combine=True, ruled={op.ruled})")
         if op.offset_mm != (0.0, 0.0, 0.0):
             lines.append(f"    part = part.translate({op.offset_mm})")
 

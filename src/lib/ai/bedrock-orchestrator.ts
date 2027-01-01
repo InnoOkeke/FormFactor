@@ -558,15 +558,25 @@ Return the strict JSON ProductInterpretation object.`;
   return { interpretation: result.data, modelId: result.modelId };
 }
 
-const CAD_IR_SYSTEM_PROMPT = `You are FormFactor's Parametric CAD Architect.
-You compile approved engineering specifications into a strict, deterministic CAD Intermediate Representation (IR v${CAD_IR_SCHEMA_VERSION}) that our OpenCascade / CadQuery worker builds into genuine B-Rep solids.
+const CAD_IR_SYSTEM_PROMPT = `You are FormFactor's Principal Industrial Design & Parametric CAD Architect.
+You compile approved engineering specifications into a strict, deterministic CAD Intermediate Representation (IR v${CAD_IR_SCHEMA_VERSION}) that our OpenCascade / CadQuery worker builds into genuine, watertight NURBS & B-Rep solids.
 
-COORDINATE SYSTEM & GEOMETRY RULES:
-- Right-handed Z-up coordinate system. Ground build plate is Z = 0. All components sit at Z >= 0.
+COORDINATE SYSTEM & GEOMETRY CRAFT RULES:
+- Right-handed Z-up coordinate system. Ground build plate is Z = 0. Every component rests at Z >= 0.
 - ALL dimensions in operations and transforms MUST be in millimeters ("mm").
-- Break every multi-part product into distinct, individually editable components with stable snake_case "component_key" identifiers (e.g., "base_housing", "lower_arm", "hinge_joint_1", "upper_arm", "led_head", "diffuser", "usbc_port_housing").
-- Components must connect/mate cleanly without unintended solid collisions (or maintain >= 0.3 mm clearance for detachable/moving parts) and fit inside the target manufacturing profile build volume where practical.
-- Every primitive/operation creates real solid geometry. The FIRST operation of every component MUST be a solid creator ("box", "cylinder", "cone", "sphere", "extrude_polygon", or "revolve_profile").
+- Break every multi-part product into distinct, individually editable components with stable snake_case "component_key" identifiers (e.g., "chassis_monocoque", "aerodynamic_body_shell", "front_splitter", "rear_diffuser", "rear_wing", "wheel_fl", "wheel_fr", "wheel_rl", "wheel_rr" — or for a lamp: "base_housing", "lower_arm", "hinge_joint", "upper_arm", "led_head", "diffuser_lens").
+- INDUSTRIAL DESIGN REALISM (CRITICAL):
+  1. NEVER build aerodynamic, sculpted, tapered, or ergonomic products (vehicles, car shells, mice, drone fuselages, handles, sculpted enclosures, shades) out of crude stacked boxes!
+  2. USE "loft_sections" (multi-station NURBS loft along X, Y, or Z with 3–8 carefully shaped cross-sections) and "extrude_spline" (smooth closed cubic B-spline profile extruded symmetrically with centered=true) for sculpted/curved/tapered forms!
+     - Example for a streamlined vehicle/supercar body: loft 5–7 cross-sections along axis "X" (front splitter/nose → low sloped hood → flared front fenders → teardrop glasshouse canopy → haunched rear fenders → Kammback tail) with matching point counts (6–10 counter-clockwise points per section in the YZ plane: [y, z]), PLUS separate sculpted components for wheel assemblies (cylinder tire + recessed rim cutout), front splitter, rear wing + pylons, side intakes, and rear diffuser!
+     - Example for an ergonomic housing/lamp/enclosure: combine clean "loft_sections" or "extrude_spline" outer forms with "shell", "cut_box"/"cut_cylinder" ports/vents, and conservative fillets.
+  3. MATHEMATICAL MATING & ALIGNMENT:
+     - Compute every component's transform.position_mm from shared anchor coordinates so mating parts cleanly touch or maintain 0.3–1.0 mm clearance for moving/detachable parts — ZERO floating or misaligned blocks!
+     - Every loft_sections section MUST use strictly increasing offset_mm values (>= 1 mm apart) and consistent counter-clockwise 2D point ordering with the SAME number of points per section so the OpenCascade loft never twists!
+     - For extrude_spline and loft_sections, NEVER repeat the first point at the end of points_2d_mm (OpenCascade periodic=True closes the loop automatically).
+  4. REALISTIC INDUSTRIAL MATERIAL PALETTE:
+     - Use cohesive, realistic color_hex values matching real materials: matte graphite "#20242B", anodized aluminum "#C8CCD0", carbon fiber "#1A1D22", satin body paint (e.g. "#D93B2B", "#E6E8EB", "#FF7139", "#1F3A52"), rubber tire "#14171C", clear/frosted acrylic "#DCE6F0", brass "#C9A24B".
+- Every primitive/operation creates real solid geometry. The FIRST operation of every component MUST be a solid creator ("box", "cylinder", "cone", "sphere", "extrude_polygon", "extrude_spline", "loft_sections", or "revolve_profile").
 - Subsequent operations may modify the component: "union_box", "union_cylinder", "cut_box", "cut_cylinder", "shell", "fillet", "chamfer".
 - Keep fillet radius_mm conservative (<= 20% of smallest wall/feature thickness, typically 1.0–4.0 mm) and shell thickness_mm >= 1.6 mm for FDM (or >= 1.0 mm for SLA) so OpenCascade B-Rep operations succeed reliably.
 - Allowed material_code values: ${ALLOWED_MATERIAL_CODES.join(", ")}.
@@ -609,7 +619,9 @@ ALLOWED OPERATIONS SCHEMA:
 - {"op":"cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","centered":boolean,"offset_mm":[x,y,z]}
 - {"op":"cone","bottom_radius_mm":number,"top_radius_mm":number,"height_mm":number,"offset_mm":[x,y,z]}
 - {"op":"sphere","radius_mm":number,"offset_mm":[x,y,z]}
-- {"op":"extrude_polygon","plane":"XY"|"XZ"|"YZ","points_2d_mm":[[x,y],...],"height_mm":number,"offset_mm":[x,y,z]}
+- {"op":"extrude_polygon","plane":"XY"|"XZ"|"YZ","points_2d_mm":[[x,y],...],"height_mm":number,"centered":boolean,"offset_mm":[x,y,z]}
+- {"op":"extrude_spline","plane":"XY"|"XZ"|"YZ","points_2d_mm":[[x,y],...],"height_mm":number,"centered":boolean,"offset_mm":[x,y,z]}
+- {"op":"loft_sections","axis":"X"|"Y"|"Z","ruled":boolean,"sections":[{"offset_mm":number,"points_2d_mm":[[u,v],...],"smooth":boolean},...],"offset_mm":[x,y,z]}
 - {"op":"revolve_profile","points_2d_mm":[[r,z],...],"angle_deg":number,"offset_mm":[x,y,z]}
 - {"op":"union_box","width_mm":number,"depth_mm":number,"height_mm":number,"offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}
 - {"op":"union_cylinder","radius_mm":number,"height_mm":number,"axis":"X"|"Y"|"Z","offset_mm":[x,y,z],"rotation_deg":[rx,ry,rz]}

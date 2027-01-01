@@ -278,3 +278,57 @@ test("normalizeCadIrRaw repairs missing top-level metadata and parameter labels 
   );
   assert.throws(() => CadIrDocumentSchema.parse(bad));
 });
+
+test("CadIrDocumentSchema and CadQuery compiler support smooth loft_sections and extrude_spline NURBS ops", () => {
+  const doc = CadIrDocumentSchema.parse({
+    schema_version: "1.0.0",
+    product_name: "Aerodynamic Scale Coupe Shell",
+    category: "automotive_model",
+    summary: "Multi-station lofted body shell with spline side aero wing.",
+    units: "mm",
+    display_units: "mm",
+    coordinate_system: "right_handed_z_up",
+    manufacturing_process: "fdm",
+    profile_code: "fdm_standard_220",
+    components: [
+      {
+        component_key: "aero_body_shell",
+        name: "Lofted Aerodynamic Body Shell",
+        material_code: "pla",
+        color_hex: "#D93B2B",
+        operations: [
+          {
+            op: "loft_sections",
+            axis: "X",
+            ruled: false,
+            sections: [
+              { offset_mm: -80, points_2d_mm: [[-30, 8], [30, 8], [26, 22], [-26, 22]], smooth: true },
+              { offset_mm: 0, points_2d_mm: [[-42, 8], [42, 8], [34, 46], [-34, 46]], smooth: true },
+              { offset_mm: 85, points_2d_mm: [[-36, 10], [36, 10], [30, 32], [-30, 32]], smooth: true },
+            ],
+          },
+        ],
+      },
+      {
+        component_key: "rear_wing",
+        name: "Rear Aerofoil Wing",
+        material_code: "carbon_fiber_epoxy",
+        color_hex: "#1A1D22",
+        transform: { position_mm: [78, 0, 44], rotation_deg: [0, 0, 0] },
+        operations: [
+          {
+            op: "extrude_spline",
+            plane: "XZ",
+            points_2d_mm: [[-12, 0], [0, 3], [14, 1], [0, -1]],
+            height_mm: 72,
+            centered: true,
+          },
+        ],
+      },
+    ],
+  });
+
+  const py = compileCadIrToCadQueryPy(doc);
+  assert.match(py, /\.loft\(combine=True, ruled=False\)/);
+  assert.match(py, /\.spline\(\[\(-12, 0\), \(0, 3\), \(14, 1\), \(0, -1\)\], periodic=True\)\.close\(\)\.extrude\(36, both=True\)/);
+});

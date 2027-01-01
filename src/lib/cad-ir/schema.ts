@@ -97,6 +97,30 @@ export const ExtrudePolygonOpSchema = z.object({
   plane: PlaneSchema.default("XY"),
   points_2d_mm: z.array(Point2DSchema).min(3).max(64),
   height_mm: z.number().positive().max(2000),
+  centered: z.boolean().default(false),
+  offset_mm: Vec3Schema.default([0, 0, 0]),
+});
+
+export const ExtrudeSplineOpSchema = z.object({
+  op: z.literal("extrude_spline"),
+  plane: PlaneSchema.default("XY"),
+  points_2d_mm: z.array(Point2DSchema).min(3).max(64),
+  height_mm: z.number().positive().max(2000),
+  centered: z.boolean().default(true),
+  offset_mm: Vec3Schema.default([0, 0, 0]),
+});
+
+export const LoftSectionSchema = z.object({
+  offset_mm: z.number().finite().min(-1000).max(1000),
+  points_2d_mm: z.array(Point2DSchema).min(3).max(48),
+  smooth: z.boolean().default(true),
+});
+
+export const LoftSectionsOpSchema = z.object({
+  op: z.literal("loft_sections"),
+  axis: AxisSchema.default("Z"),
+  ruled: z.boolean().default(false),
+  sections: z.array(LoftSectionSchema).min(2).max(12),
   offset_mm: Vec3Schema.default([0, 0, 0]),
 });
 
@@ -167,6 +191,8 @@ export const CadOperationSchema = z.discriminatedUnion("op", [
   ConeOpSchema,
   SphereOpSchema,
   ExtrudePolygonOpSchema,
+  ExtrudeSplineOpSchema,
+  LoftSectionsOpSchema,
   RevolveProfileOpSchema,
   CutBoxOpSchema,
   CutCylinderOpSchema,
