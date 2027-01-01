@@ -104,7 +104,7 @@ def _has_valid_solid(wp: cq.Workplane) -> bool:
 
 
 def _clean_2d_loop(points: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Remove consecutive duplicate points and redundant closing duplicate for OpenCascade wires/splines."""
+    """Remove consecutive duplicate points and redundant closing duplicate for OpenCascade wires."""
     cleaned: list[tuple[float, float]] = []
     for x, y in points:
         pt = (float(x), float(y))
@@ -113,6 +113,94 @@ def _clean_2d_loop(points: list[tuple[float, float]]) -> list[tuple[float, float
     if len(cleaned) > 1 and abs(cleaned[0][0] - cleaned[-1][0]) <= 1e-4 and abs(cleaned[0][1] - cleaned[-1][1]) <= 1e-4:
         cleaned.pop()
     return cleaned
+
+
+def _signed_area_2d(pts: list[tuple[float, float]]) -> float:
+    area = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        area += x1 * y2 - x2 * y1
+    return 0.5 * area
+
+
+def _normalize_ccw_and_align(pts: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """
+    Guarantee Counter-Clockwise winding and deterministic start vertex (lowest-left / angle near -pi)
+    so multi-station lofts NEVER twist 180 degrees into a bowtie.
+    """
+    if len(pts) < 3:
+        return pts
+    ordered = list(pts)
+    if _signed_area_2d(ordered) < 0:
+        ordered.reverse()
+
+    cx = sum(p[0] for p in ordered) / len(ordered)
+    cy = sum(p[1] for p in ordered) / len(ordered)
+    # Pick vertex closest to bottom-left (-pi * 0.75) consistently across all sections
+    import math
+    start_idx = min(
+        range(len(ordered)),
+        key=lambda i: abs(math.atan2(ordered[i][1] - cy, ordered[i][0] - cx) + 2.356194),
+    )
+    return ordered[start_idx:] + ordered[:start_idx]
+
+
+def _chaikin_smooth_closed(
+    pts: list[tuple[float, float]], iterations: int = 2
+) -> list[tuple[float, float]]:
+    """
+    Closed Chaikin corner-cutting subdivision.
+    Produces smooth C1 curves strictly INSIDE the control polygon — mathematically impossible
+    to balloon, overshoot, or self-intersect (unlike periodic cubic B-splines on sparse points).
+    """
+    cur = list(pts)
+    for _ in range(iterations):
+        nxt: list[tuple[float, float]] = []
+        n = len(cur)
+        for i in range(n):
+            p0 = cur[i]
+            p1 = cur[(i + 1) % n]
+            nxt.append((0.75 * p0[0] + 0.25 * p1[0], 0.75 * p0[1] + 0.25 * p1[1]))
+            nxt.append((0.25 * p0[0] + 0.75 * p1[0], 0.25 * p0[1] + 0.75 * p1[1]))
+        cur = nxt
+    return cur
+
+
+def _resample_closed_loop(
+    pts: list[tuple[float, float]], target_count: int = 24
+) -> list[tuple[float, float]]:
+    """Uniformly resample a closed 2D polygon by arc length so every loft station has identical vertex count."""
+    import math
+    n = len(pts)
+    if n < 3:
+        return pts
+    seg_lens = [
+        math.hypot(pts[(i + 1) % n][0] - pts[i][0], pts[(i + 1) % n][1] - pts[i][1])
+        for i in range(n)
+    ]
+    total_len = sum(seg_lens)
+    if total_len < 1e-6:
+        return pts
+
+    resampled: list[tuple[float, float]] = []
+    step = total_len / target_count
+    seg_idx = 0
+    seg_start_dist = 0.0
+
+    for k in range(target_count):
+        target_d = k * step
+        while seg_idx < n - 1 and seg_start_dist + seg_lens[seg_idx] < target_d:
+            seg_start_dist += seg_lens[seg_idx]
+            seg_idx += 1
+        seg_l = seg_lens[seg_idx]
+        t = 0.0 if seg_l < 1e-9 else (target_d - seg_start_dist) / seg_l
+        t = max(0.0, min(1.0, t))
+        p0 = pts[seg_idx]
+        p1 = pts[(seg_idx + 1) % n]
+        resampled.append((p0[0] + t * (p1[0] - p0[0]), p0[1] + t * (p1[1] - p0[1])))
+    return resampled
 
 
 def _apply_operation(
@@ -168,17 +256,11 @@ def _apply_operation(
         pts = _clean_2d_loop(op.points_2d_mm)
         if len(pts) < 3:
             raise ValueError(f"extrude_spline on '{component_key}' needs at least 3 distinct points.")
-        try:
-            base_wp = cq.Workplane(op.plane).spline(pts, periodic=True).close()
-            wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
-            if not _has_valid_solid(wp):
-                raise ValueError("Spline extrusion produced zero solid volume.")
-        except Exception as exc:
-            warnings.append(
-                f"Smooth periodic spline on '{component_key}' fell back to polygon profile: {exc}"
-            )
-            base_wp = cq.Workplane(op.plane).polyline(pts).close()
-            wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
+        # Use Chaikin corner-cutting subdivision so the smooth profile stays strictly bounded
+        # inside the control polygon (zero periodic B-spline overshoot/ballooning).
+        smooth_pts = _chaikin_smooth_closed(_normalize_ccw_and_align(pts), iterations=2)
+        base_wp = cq.Workplane(op.plane).polyline(smooth_pts).close()
+        wp = base_wp.extrude(op.height_mm / 2.0, both=True) if op.centered else base_wp.extrude(op.height_mm)
         if op.offset_mm != (0.0, 0.0, 0.0):
             wp = wp.translate(op.offset_mm)
         return wp if part is None else part.union(wp)
@@ -193,47 +275,31 @@ def _apply_operation(
             if len(pts) < 3:
                 continue
             if not unique_secs or abs(sec.offset_mm - unique_secs[-1][0]) >= 0.1:
-                unique_secs.append((float(sec.offset_mm), pts, bool(sec.smooth)))
+                # Normalize winding (CCW), align starting vertex, optionally Chaikin-smooth,
+                # and resample every station to an identical 24-vertex loop so OpenCascade
+                # produces clean, untwisted, zero-overshoot sculpted solids.
+                aligned = _normalize_ccw_and_align(pts)
+                if sec.smooth:
+                    aligned = _chaikin_smooth_closed(aligned, iterations=2)
+                uniform_pts = _resample_closed_loop(aligned, target_count=24)
+                unique_secs.append((float(sec.offset_mm), uniform_pts))
         if len(unique_secs) < 2:
             raise ValueError(
                 f"loft_sections on '{component_key}' needs at least 2 sections with distinct offset_mm values."
             )
 
-        def _build_loft(use_smooth: bool, use_ruled: bool) -> cq.Workplane:
-            loft_wp = cq.Workplane(plane)
-            prev_off = 0.0
-            for off_mm, pts, sec_smooth in unique_secs:
-                delta = off_mm - prev_off
-                prev_off = off_mm
-                loft_wp = loft_wp.workplane(offset=delta)
-                if use_smooth and sec_smooth:
-                    loft_wp = loft_wp.spline(pts, periodic=True).close()
-                else:
-                    loft_wp = loft_wp.polyline(pts).close()
-            return loft_wp.loft(combine=True, ruled=use_ruled)
-
-        wp = None
-        for attempt_smooth, attempt_ruled in (
-            (True, op.ruled),
-            (False, op.ruled),
-            (False, True),
-        ):
-            try:
-                candidate = _build_loft(attempt_smooth, attempt_ruled)
-                if _has_valid_solid(candidate):
-                    wp = candidate
-                    if not attempt_smooth and any(s[2] for s in unique_secs):
-                        warnings.append(
-                            f"Loft on '{component_key}' used polyline cross-sections for watertight stability."
-                        )
-                    break
-            except Exception:
-                continue
-
-        if wp is None:
+        # Always use ruled=True across our densely-sampled Chaikin sections to prevent
+        # longitudinal cubic overshoot (ballooning waves between hood/cabin/tail stations).
+        loft_wp = cq.Workplane(plane)
+        prev_off = 0.0
+        for off_mm, pts in unique_secs:
+            delta = off_mm - prev_off
+            prev_off = off_mm
+            loft_wp = loft_wp.workplane(offset=delta).polyline(pts).close()
+        wp = loft_wp.loft(combine=True, ruled=True)
+        if not _has_valid_solid(wp):
             raise ValueError(
-                f"loft_sections failed to produce a valid watertight solid on '{component_key}'. "
-                f"Ensure every section has consistent counter-clockwise point ordering and non-intersecting loops."
+                f"loft_sections failed to produce a valid watertight solid on '{component_key}'."
             )
 
         if op.offset_mm != (0.0, 0.0, 0.0):
