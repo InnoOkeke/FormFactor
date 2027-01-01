@@ -1,7 +1,12 @@
 import { NextResponse } from "next/server";
-import { BEDROCK_MODELS } from "@/lib/amplify-server";
+import {
+  BEDROCK_MODELS,
+  getAiProviderMode,
+  getDeepSeekConfig,
+} from "@/lib/amplify-server";
 
 export async function GET() {
+  const deepseek = getDeepSeekConfig();
   return NextResponse.json({
     service: "formfactor",
     status: "ok",
@@ -12,11 +17,18 @@ export async function GET() {
           process.env.AMPLIFY_BACKEND_PUBLISHABLE_KEY
       ),
       s3Configured: Boolean(process.env.BUCKET_NAME),
-      bedrockRegion: process.env.BEDROCK_REGION || process.env.AWS_REGION || "eu-north-1",
+      cadWorkerConfigured: Boolean(
+        process.env.CAD_WORKER_URL || process.env.CAD_WORKER_LAMBDA_NAME
+      ),
+      aiProviderMode: getAiProviderMode(),
+      bedrockRegion:
+        process.env.BEDROCK_REGION || process.env.AWS_REGION || "eu-north-1",
+      deepseekFallbackConfigured: deepseek.configured,
       models: {
         engineering: BEDROCK_MODELS.engineering(),
         reasoning: BEDROCK_MODELS.reasoning(),
         vision: BEDROCK_MODELS.vision(),
+        deepseekFallback: deepseek.configured ? deepseek.model : null,
       },
     },
   });

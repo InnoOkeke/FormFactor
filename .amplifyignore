@@ -1,0 +1,12 @@
+# Exclude non-web-app folders and local secrets/drafts from Amplify Gen 3 source uploads
+node_modules/
+.next/
+.amplify/
+.secrets/
+amplify.local.json
+.env*
+cad-worker/
+infra/
+prompt.md
+design.md
+*.tsbuildinfo

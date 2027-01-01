@@ -10,6 +10,7 @@ Supports:
 from __future__ import annotations
 
 import base64
+import hmac
 import json
 import os
 import tempfile
@@ -109,14 +110,38 @@ def process_cad_job(payload: dict[str, Any]) -> dict[str, Any]:
         }
 
 
+def _verify_function_url_auth(event: dict[str, Any]) -> bool:
+    """Verify constant-time Bearer auth when invoked via Lambda Function URL."""
+    expected_token = os.environ.get("CAD_WORKER_AUTH_TOKEN", "").strip()
+    if not expected_token:
+        return True
+    raw_headers = event.get("headers") or {}
+    headers = {str(k).lower(): str(v) for k, v in raw_headers.items()}
+    auth_header = headers.get("authorization", "")
+    if not auth_header.startswith("Bearer "):
+        return False
+    provided = auth_header[7:].strip()
+    return hmac.compare_digest(provided, expected_token)
+
+
 def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
-    """AWS Lambda entrypoint supporting direct Invoke and Lambda Function URLs."""
+    """AWS Lambda entrypoint supporting direct Invoke and authenticated Lambda Function URLs."""
+    is_http = isinstance(event, dict) and "requestContext" in event
+    if is_http and not _verify_function_url_auth(event):
+        return {
+            "statusCode": 401,
+            "headers": {"Content-Type": "application/json"},
+            "body": json.dumps({"ok": False, "error": "Unauthorized"}),
+        }
+
     try:
         body = event.get("body") if isinstance(event, dict) and "body" in event else event
         if isinstance(body, str):
+            if is_http and event.get("isBase64Encoded"):
+                body = base64.b64decode(body).decode("utf-8")
             body = json.loads(body)
         result = process_cad_job(body)
-        if "requestContext" in event:
+        if is_http:
             return {
                 "statusCode": 200,
                 "headers": {"Content-Type": "application/json"},
@@ -125,7 +150,7 @@ def lambda_handler(event: dict[str, Any], _context: Any) -> dict[str, Any]:
         return result
     except Exception as exc:
         err_payload = {"ok": False, "error": str(exc)}
-        if isinstance(event, dict) and "requestContext" in event:
+        if is_http:
             return {
                 "statusCode": 400,
                 "headers": {"Content-Type": "application/json"},

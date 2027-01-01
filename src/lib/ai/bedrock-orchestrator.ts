@@ -1,6 +1,11 @@
 import { generateText } from "ai";
 import { z } from "zod";
-import { BEDROCK_MODELS, getBedrockProvider } from "@/lib/amplify-server";
+import {
+  BEDROCK_MODELS,
+  getAiProviderMode,
+  getBedrockProvider,
+  getDeepSeekConfig,
+} from "@/lib/amplify-server";
 import {
   ALLOWED_MATERIAL_CODES,
   CAD_IR_SCHEMA_VERSION,
@@ -10,6 +15,163 @@ import {
   type ProductInterpretation,
   type ValidationReportPayload,
 } from "@/lib/cad-ir/schema";
+
+const BEDROCK_FALLBACK_COOLDOWN_MS = 60_000;
+let _bedrockUnavailableUntil = 0;
+
+function isBedrockQuotaOrAccessError(err: unknown): boolean {
+  const msg = (err instanceof Error ? err.message : String(err)).toLowerCase();
+  return (
+    msg.includes("operation not allowed") ||
+    msg.includes("accessdenied") ||
+    msg.includes("access denied") ||
+    msg.includes("not authorized") ||
+    msg.includes("throttl") ||
+    msg.includes("quota") ||
+    msg.includes("service unavailable") ||
+    msg.includes("unable to locate credentials") ||
+    msg.includes("could not load credentials") ||
+    msg.includes("aws sigv4 authentication requires") ||
+    msg.includes("token is expired") ||
+    msg.includes("expiredtoken")
+  );
+}
+
+async function callDeepSeekText(options: {
+  system: string;
+  prompt: string;
+  temperature?: number;
+  jsonMode?: boolean;
+}): Promise<{ text: string; modelId: string }> {
+  const ds = getDeepSeekConfig();
+  if (!ds.configured || !ds.apiKey) {
+    throw new Error("DeepSeek fallback is not configured (missing DEEPSEEK_API_KEY).");
+  }
+
+  const endpoint = ds.baseUrl.endsWith("/chat/completions")
+    ? ds.baseUrl
+    : `${ds.baseUrl}/chat/completions`;
+  const isReasoner = ds.model.toLowerCase().includes("reasoner");
+
+  const payload: Record<string, unknown> = {
+    model: ds.model,
+    messages: [
+      { role: "system", content: options.system },
+      { role: "user", content: options.prompt },
+    ],
+    max_tokens: 4096,
+  };
+
+  if (!isReasoner) {
+    payload.temperature = options.temperature ?? 0.2;
+    if (options.jsonMode) {
+      payload.response_format = { type: "json_object" };
+    }
+  }
+
+  const response = await fetch(endpoint, {
+    method: "POST",
+    signal: AbortSignal.timeout(45_000),
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${ds.apiKey}`,
+    },
+    body: JSON.stringify(payload),
+  });
+
+  const rawBody = await response.text();
+  if (!response.ok) {
+    throw new Error(
+      `DeepSeek API error (HTTP ${response.status}): ${rawBody.slice(0, 240)}`
+    );
+  }
+
+  let parsed: {
+    choices?: Array<{ message?: { content?: string | null } }>;
+  };
+  try {
+    parsed = JSON.parse(rawBody);
+  } catch {
+    throw new Error("DeepSeek API returned non-JSON response body.");
+  }
+
+  const content = parsed.choices?.[0]?.message?.content;
+  if (!content || typeof content !== "string") {
+    throw new Error("DeepSeek API returned an empty message.");
+  }
+
+  return { text: content, modelId: `deepseek:${ds.model}` };
+}
+
+async function generateModelTextWithFallback(options: {
+  bedrockModelId: string;
+  system: string;
+  prompt: string;
+  temperature?: number;
+  jsonMode?: boolean;
+}): Promise<{ text: string; modelId: string }> {
+  const mode = getAiProviderMode();
+  const ds = getDeepSeekConfig();
+
+  if (mode === "deepseek") {
+    return callDeepSeekText({
+      system: options.system,
+      prompt: options.prompt,
+      temperature: options.temperature,
+      jsonMode: options.jsonMode,
+    });
+  }
+
+  const now = Date.now();
+  const skipBedrockTemporarily =
+    mode === "auto" && ds.configured && now < _bedrockUnavailableUntil;
+
+  if (!skipBedrockTemporarily) {
+    try {
+      const bedrock = getBedrockProvider();
+      const model = bedrock(options.bedrockModelId);
+      const { text } = await generateText({
+        model,
+        system: options.system,
+        prompt: options.prompt,
+        temperature: options.temperature ?? 0.2,
+        maxOutputTokens: 4096,
+      });
+      _bedrockUnavailableUntil = 0;
+      return { text, modelId: options.bedrockModelId };
+    } catch (err) {
+      if (mode === "bedrock" || !ds.configured) {
+        throw err;
+      }
+      if (isBedrockQuotaOrAccessError(err)) {
+        _bedrockUnavailableUntil = Date.now() + BEDROCK_FALLBACK_COOLDOWN_MS;
+      }
+      console.warn(
+        JSON.stringify({
+          timestamp: new Date().toISOString(),
+          level: "warn",
+          event: "ai.bedrock_fallback_to_deepseek",
+          bedrockModelId: options.bedrockModelId,
+          deepseekModel: ds.model,
+          reason: err instanceof Error ? err.message.slice(0, 180) : String(err),
+        })
+      );
+      return callDeepSeekText({
+        system: options.system,
+        prompt: options.prompt,
+        temperature: options.temperature,
+        jsonMode: options.jsonMode,
+      });
+    }
+  }
+
+  return callDeepSeekText({
+    system: options.system,
+    prompt: options.prompt,
+    temperature: options.temperature,
+    jsonMode: options.jsonMode,
+  });
+}
 
 /**
  * Extracts a JSON object from model output, handling fenced code blocks
@@ -49,26 +211,26 @@ async function generateValidatedJson<T>(options: {
   maxRepairAttempts?: number;
   temperature?: number;
 }): Promise<{ data: T; modelId: string }> {
-  const bedrock = getBedrockProvider();
-  const model = bedrock(options.modelId);
   const maxAttempts = 1 + (options.maxRepairAttempts ?? 1);
 
   let currentPrompt = options.prompt;
   let lastError = "Unknown schema validation error";
+  let usedModelId = options.modelId;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    const { text } = await generateText({
-      model,
+    const response = await generateModelTextWithFallback({
+      bedrockModelId: options.modelId,
       system: options.system,
       prompt: currentPrompt,
       temperature: options.temperature ?? 0.2,
-      maxOutputTokens: 4096,
+      jsonMode: true,
     });
+    usedModelId = response.modelId;
 
     try {
-      const parsed = extractJsonObject(text);
+      const parsed = extractJsonObject(response.text);
       const validated = options.schema.parse(parsed);
-      return { data: validated, modelId: options.modelId };
+      return { data: validated, modelId: usedModelId };
     } catch (err) {
       lastError = err instanceof Error ? err.message : String(err);
       if (attempt < maxAttempts) {
@@ -95,36 +257,45 @@ export async function analyzeReferenceImage(params: {
   const bedrock = getBedrockProvider();
   const model = bedrock(modelId);
 
-  const { text } = await generateText({
-    model,
-    system:
-      "You are an industrial design engineer analyzing a reference photograph for CAD specification. " +
-      "Describe ONLY visually observable geometry: overall form factor, distinct physical components, " +
-      "relative proportions, openings/ports/vents, joints, and apparent surface finish. " +
-      "Explicitly state that visual dimensions are unmeasured estimates and must be confirmed by the user.",
-    messages: [
-      {
-        role: "user",
-        content: [
-          {
-            type: "image",
-            image: params.imageBytes,
-            mediaType: params.mimeType,
-          },
-          {
-            type: "text",
-            text: params.userNotes
-              ? `Analyze this reference product image alongside the user's notes: "${params.userNotes}"`
-              : "Analyze this reference product image for physical components, proportions, and engineering features.",
-          },
-        ],
-      },
-    ],
-    temperature: 0.2,
-    maxOutputTokens: 1200,
-  });
+  try {
+    const { text } = await generateText({
+      model,
+      system:
+        "You are an industrial design engineer analyzing a reference photograph for CAD specification. " +
+        "Describe ONLY visually observable geometry: overall form factor, distinct physical components, " +
+        "relative proportions, openings/ports/vents, joints, and apparent surface finish. " +
+        "Explicitly state that visual dimensions are unmeasured estimates and must be confirmed by the user.",
+      messages: [
+        {
+          role: "user",
+          content: [
+            {
+              type: "image",
+              image: params.imageBytes,
+              mediaType: params.mimeType,
+            },
+            {
+              type: "text",
+              text: params.userNotes
+                ? `Analyze this reference product image alongside the user's notes: "${params.userNotes}"`
+                : "Analyze this reference product image for physical components, proportions, and engineering features.",
+            },
+          ],
+        },
+      ],
+      temperature: 0.2,
+      maxOutputTokens: 1200,
+    });
 
-  return { observations: text.trim(), modelId };
+    return { observations: text.trim(), modelId };
+  } catch (err) {
+    if (getDeepSeekConfig().configured && isBedrockQuotaOrAccessError(err)) {
+      throw new Error(
+        "Reference image analysis requires Amazon Bedrock Nova Pro vision, which is currently pending AWS account quota activation. Text-to-CAD design generation is available immediately via DeepSeek fallback."
+      );
+    }
+    throw err;
+  }
 }
 
 /**
