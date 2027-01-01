@@ -93,6 +93,16 @@ def _apply_rotation(wp: cq.Workplane, rot_deg: tuple[float, float, float]) -> cq
     return wp
 
 
+def _has_valid_solid(wp: cq.Workplane) -> bool:
+    try:
+        solids = wp.solids().vals()
+        if not solids:
+            return False
+        return sum(float(s.Volume()) for s in solids) > 1e-3
+    except Exception:
+        return False
+
+
 def _apply_operation(
     part: cq.Workplane | None,
     op: CadOperation,
@@ -166,7 +176,13 @@ def _apply_operation(
         tool = _apply_rotation(tool, op.rotation_deg)
         if op.offset_mm != (0.0, 0.0, 0.0):
             tool = tool.translate(op.offset_mm)
-        return part.cut(tool) if op.op == "cut_box" else part.union(tool)
+        result = part.cut(tool) if op.op == "cut_box" else part.union(tool)
+        if not _has_valid_solid(result):
+            raise ValueError(
+                f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
+                f"Adjust cut dimensions or offset_mm so it does not consume the entire part."
+            )
+        return result
 
     if op.op in ("cut_cylinder", "union_cylinder"):
         plane = _axis_plane(op.axis)
@@ -174,14 +190,24 @@ def _apply_operation(
         tool = _apply_rotation(tool, op.rotation_deg)
         if op.offset_mm != (0.0, 0.0, 0.0):
             tool = tool.translate(op.offset_mm)
-        return part.cut(tool) if op.op == "cut_cylinder" else part.union(tool)
+        result = part.cut(tool) if op.op == "cut_cylinder" else part.union(tool)
+        if not _has_valid_solid(result):
+            raise ValueError(
+                f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
+                f"Adjust cut radius/height or offset_mm so it does not consume the entire part."
+            )
+        return result
 
     if op.op == "shell":
         try:
             if op.open_face == "none":
-                return part.shell(-op.thickness_mm)
-            face_sel = op.open_face.replace("+", ">").replace("-", "<")
-            return part.faces(face_sel).shell(-op.thickness_mm)
+                result = part.shell(-op.thickness_mm)
+            else:
+                face_sel = op.open_face.replace("+", ">").replace("-", "<")
+                result = part.faces(face_sel).shell(-op.thickness_mm)
+            if not _has_valid_solid(result):
+                raise ValueError("Shell produced zero valid solid volume.")
+            return result
         except Exception as exc:
             raise ValueError(
                 f"Shell operation failed on '{component_key}' (thickness={op.thickness_mm}mm, open_face={op.open_face}): {exc}"
@@ -192,7 +218,13 @@ def _apply_operation(
         sel = sel_map[op.selector]
         try:
             edges = part.edges() if sel is None else part.edges(sel)
-            return edges.fillet(op.radius_mm)
+            result = edges.fillet(op.radius_mm)
+            if not _has_valid_solid(result):
+                warnings.append(
+                    f"Fillet radius {op.radius_mm}mm ({op.selector}) produced degenerate geometry on '{component_key}' and was skipped."
+                )
+                return part
+            return result
         except Exception as exc:
             warnings.append(
                 f"Fillet radius {op.radius_mm}mm ({op.selector}) skipped on '{component_key}' due to OpenCascade edge limit: {exc}"
@@ -204,7 +236,13 @@ def _apply_operation(
         sel = sel_map[op.selector]
         try:
             edges = part.edges() if sel is None else part.edges(sel)
-            return edges.chamfer(op.distance_mm)
+            result = edges.chamfer(op.distance_mm)
+            if not _has_valid_solid(result):
+                warnings.append(
+                    f"Chamfer distance {op.distance_mm}mm ({op.selector}) produced degenerate geometry on '{component_key}' and was skipped."
+                )
+                return part
+            return result
         except Exception as exc:
             warnings.append(
                 f"Chamfer distance {op.distance_mm}mm ({op.selector}) skipped on '{component_key}' due to OpenCascade edge limit: {exc}"
@@ -214,18 +252,85 @@ def _apply_operation(
     raise ValueError(f"Unsupported CAD operation: {op.op}")
 
 
+def _tessellate_occt_safe(
+    shape: cq.Shape,
+    tolerance: float,
+    angular_tolerance: float,
+) -> tuple[np.ndarray, np.ndarray]:
+    """
+    Tessellate an OpenCascade B-Rep shape safely.
+    Falls back to per-face OCCT triangulation skipping any degenerate face whose
+    BRep_Tool.Triangulation_s returns None (avoiding CadQuery's `'NoneType' object has no attribute 'NbNodes'`).
+    """
+    for tol in (tolerance, max(tolerance * 2.0, 0.12), 0.3):
+        try:
+            verts, triangles = shape.tessellate(tol, angular_tolerance)
+            if verts and triangles:
+                return (
+                    np.array([(v.x, v.y, v.z) for v in verts], dtype=np.float64),
+                    np.array(triangles, dtype=np.int64),
+                )
+        except Exception:
+            continue
+
+    # Direct OCCT per-face tessellation fallback that safely skips null-triangulation sliver faces
+    from OCP.BRep import BRep_Tool
+    from OCP.BRepMesh import BRepMesh_IncrementalMesh
+    from OCP.TopAbs import TopAbs_FACE, TopAbs_REVERSED
+    from OCP.TopExp import TopExp_Explorer
+    from OCP.TopLoc import TopLoc_Location
+    from OCP.TopoDS import TopoDS
+
+    BRepMesh_IncrementalMesh(shape.wrapped, max(tolerance, 0.1), False, angular_tolerance, True)
+    vertices: list[tuple[float, float, float]] = []
+    faces_idx: list[tuple[int, int, int]] = []
+    offset = 0
+
+    explorer = TopExp_Explorer(shape.wrapped, TopAbs_FACE)
+    while explorer.More():
+        face = TopoDS.Face_s(explorer.Current())
+        loc = TopLoc_Location()
+        tri = BRep_Tool.Triangulation_s(face, loc)
+        if tri is not None and tri.NbNodes() > 0 and tri.NbTriangles() > 0:
+            trsf = loc.Transformation()
+            is_rev = face.Orientation() == TopAbs_REVERSED
+            n_nodes = tri.NbNodes()
+            for i in range(1, n_nodes + 1):
+                pt = tri.Node(i).Transformed(trsf)
+                vertices.append((pt.X(), pt.Y(), pt.Z()))
+            for i in range(1, tri.NbTriangles() + 1):
+                t = tri.Triangle(i)
+                i1, i2, i3 = t.Get()
+                if is_rev:
+                    faces_idx.append((offset + i1 - 1, offset + i3 - 1, offset + i2 - 1))
+                else:
+                    faces_idx.append((offset + i1 - 1, offset + i2 - 1, offset + i3 - 1))
+            offset += n_nodes
+        explorer.Next()
+
+    if not vertices or not faces_idx:
+        raise ValueError("OpenCascade shape produced zero valid triangulated faces.")
+
+    return np.array(vertices, dtype=np.float64), np.array(faces_idx, dtype=np.int64)
+
+
 def _workplane_to_trimesh(
     wp: cq.Workplane,
     color_hex: str,
+    component_key: str,
     tolerance: float = 0.08,
     angular_tolerance: float = 0.2,
 ) -> trimesh.Trimesh:
     shape = wp.val()
-    verts, triangles = shape.tessellate(tolerance, angular_tolerance)
-    v_arr = np.array([(v.x, v.y, v.z) for v in verts], dtype=np.float64)
-    f_arr = np.array(triangles, dtype=np.int64)
-    mesh = trimesh.Trimesh(vertices=v_arr, faces=f_arr, process=True)
+    try:
+        v_arr, f_arr = _tessellate_occt_safe(shape, tolerance, angular_tolerance)
+    except Exception as exc:
+        raise ValueError(
+            f"Component '{component_key}' could not be tessellated cleanly into a 3D mesh ({exc}). "
+            f"Simplify overlapping boolean cuts, fillets, or thin shell walls on '{component_key}'."
+        ) from exc
 
+    mesh = trimesh.Trimesh(vertices=v_arr, faces=f_arr, process=True)
     r = int(color_hex[1:3], 16)
     g = int(color_hex[3:5], 16)
     b = int(color_hex[5:7], 16)
@@ -291,7 +396,9 @@ def build_and_export(
         density = MATERIAL_DENSITIES_G_CM3.get(comp.material_code, 1.24)
         mass_g = vol_cm3 * density
 
-        mesh = _workplane_to_trimesh(part, comp.color_hex, tolerance=stl_tolerance)
+        mesh = _workplane_to_trimesh(
+            part, comp.color_hex, comp.component_key, tolerance=stl_tolerance
+        )
         # Attach stable component_key as GLB node name for 1:1 Three.js click selection!
         scene.add_geometry(mesh, node_name=comp.component_key, geom_name=comp.component_key)
 
@@ -360,9 +467,13 @@ def build_and_export(
         )
     )
 
-    # 3. STL Export (Actual OpenCascade tessellated mesh)
+    # 3. STL Export (Actual OpenCascade tessellated mesh; safe fallback if OCCT hits a sliver face)
     stl_path = output_dir / f"{slug}.stl"
-    cq.exporters.export(compound, str(stl_path), tolerance=stl_tolerance)
+    try:
+        cq.exporters.export(compound, str(stl_path), tolerance=stl_tolerance)
+    except Exception:
+        merged_mesh = trimesh.util.concatenate([c.mesh for c in built_components])
+        stl_path.write_bytes(merged_mesh.export(file_type="stl"))
     artifacts.append(
         ExportArtifact(
             format="stl",
