@@ -15,6 +15,7 @@ const PresignRequestSchema = z.object({
     .max(512)
     .refine((key) => !key.includes(".."), "Invalid S3 key"),
   filename: z.string().min(1).max(160),
+  inline: z.boolean().default(false),
 });
 
 export async function POST(request: Request) {
@@ -56,10 +57,13 @@ export async function POST(request: Request) {
     }
 
     const { client, bucket } = getS3Client();
+    const safeName = parsed.data.filename.replace(/["\\]/g, "_");
     const command = new GetObjectCommand({
       Bucket: bucket,
       Key: parsed.data.s3Key,
-      ResponseContentDisposition: `attachment; filename="${parsed.data.filename.replace(/["\\]/g, "_")}"`,
+      ResponseContentDisposition: parsed.data.inline
+        ? `inline; filename="${safeName}"`
+        : `attachment; filename="${safeName}"`,
     });
 
     const url = await getSignedUrl(client, command, { expiresIn: 300 });

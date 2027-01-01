@@ -32,22 +32,66 @@ export default function ProjectWorkspacePage() {
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [loadingProject, setLoadingProject] = useState(true);
   const [savingNotice, setSavingNotice] = useState<string | null>(null);
+  const [hasSavedInCloud, setHasSavedInCloud] = useState(false);
   const [mobilePane, setMobilePane] = useState<MobilePane>("viewport");
   const [stlTolerance, setStlTolerance] = useState(0.05);
   const [includeDxf, setIncludeDxf] = useState(false);
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
+  const files = useWorkspaceStore((s) => s.files);
+  const glbDataUrl = useWorkspaceStore((s) => s.glbDataUrl);
   const undoStack = useWorkspaceStore((s) => s.undoStack);
   const redoStack = useWorkspaceStore((s) => s.redoStack);
   const activeVersionNumber = useWorkspaceStore((s) => s.activeVersionNumber);
   const undo = useWorkspaceStore((s) => s.undo);
   const redo = useWorkspaceStore((s) => s.redo);
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
+  const setGlbDataUrl = useWorkspaceStore((s) => s.setGlbDataUrl);
   const setBuildOutput = useWorkspaceStore((s) => s.setBuildOutput);
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
   const resetWorkspace = useWorkspaceStore((s) => s.resetWorkspace);
+
+  // Automatically resolve a short-lived presigned S3 URL for the OpenCascade GLB preview
+  // both right after cloud builds and when reopening/refreshing a saved project.
+  useEffect(() => {
+    if (glbDataUrl) return;
+    const glbFile = files.find((f) => f.format === "glb");
+    if (!glbFile) return;
+
+    if (glbFile.base64_data) {
+      setGlbDataUrl(`data:model/gltf-binary;base64,${glbFile.base64_data}`);
+      return;
+    }
+    if (!glbFile.s3_key) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/files/presign", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            s3Key: glbFile.s3_key,
+            filename: glbFile.filename,
+            inline: true,
+          }),
+        });
+        if (!res.ok) return;
+        const data = (await res.json()) as { url?: string };
+        if (!cancelled && data.url) {
+          setGlbDataUrl(data.url);
+        }
+      } catch {
+        // Viewport gracefully falls back to CAD IR preview if presign fails
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [files, glbDataUrl, setGlbDataUrl]);
 
   // Load persisted project + latest design version from Amplify Gen 3 Postgres
   useEffect(() => {
@@ -205,12 +249,20 @@ export default function ProjectWorkspacePage() {
                 }
               | undefined;
 
+            const restoredFiles =
+              (filesRes.data as ReturnType<typeof useWorkspaceStore.getState>["files"]) ?? [];
+            const stepVerified = restoredFiles.some(
+              (f) => f.format === "step" && Boolean(f.roundtrip_verified)
+            );
+
+            setHasSavedInCloud(true);
             useWorkspaceStore.setState({
               versions: restoredSnapshots,
               activeVersionNumber: newest.version_number,
               boundingBoxMm: newest.bounding_box_mm ?? null,
               estimatedVolumeCm3: newest.estimated_volume_cm3 ?? null,
               estimatedMassG: newest.estimated_mass_g ?? null,
+              stepRoundtripVerified: stepVerified,
               validationReport: latestVal
                 ? ({
                     overall_status: latestVal.overall_status,
@@ -222,7 +274,7 @@ export default function ProjectWorkspacePage() {
                     checks: latestVal.checks,
                   } as NonNullable<ReturnType<typeof useWorkspaceStore.getState>["validationReport"]>)
                 : null,
-              files: (filesRes.data as ReturnType<typeof useWorkspaceStore.getState>["files"]) ?? [],
+              files: restoredFiles,
             });
           }
         }
@@ -442,7 +494,8 @@ export default function ProjectWorkspacePage() {
           },
         });
 
-        setSavingNotice(`Saved v${snap.versionNumber} to Postgres`);
+        setHasSavedInCloud(true);
+        setSavingNotice(`Saved v${snap.versionNumber} to cloud`);
         setTimeout(() => setSavingNotice(null), 2500);
       } catch (err) {
         setSavingNotice(
@@ -739,12 +792,22 @@ export default function ProjectWorkspacePage() {
 
         {/* Studio Controls: Undo / Redo / Save Version / Theme */}
         <div className="flex items-center gap-1.5">
-          {savingNotice && (
+          {savingNotice ? (
             <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-tech text-[#267A61] mr-1">
               <Check className="w-3.5 h-3.5" />
               {savingNotice}
             </span>
-          )}
+          ) : cadIr ? (
+            <span
+              className="hidden md:inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] font-tech border mr-1"
+              style={{
+                borderColor: hasSavedInCloud && glbDataUrl ? "#267A61" : "var(--border-subtle)",
+                color: hasSavedInCloud && glbDataUrl ? "#267A61" : "var(--text-muted)",
+              }}
+            >
+              {hasSavedInCloud && glbDataUrl ? "SAVED IN CLOUD" : "UNSAVED EDITS"}
+            </span>
+          ) : null}
           <button
             type="button"
             title="Undo"
@@ -798,6 +861,7 @@ export default function ProjectWorkspacePage() {
       <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-[330px_1fr_340px]">
         <div className={`${mobilePane === "assistant" ? "block" : "hidden"} lg:block min-h-0 h-full`}>
           <AiAssistantPanel
+            projectId={projectId}
             projectName={project?.name}
             projectDescription={project?.description}
             projectUnits={project?.default_units ?? "mm"}

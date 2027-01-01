@@ -33,6 +33,7 @@ async function safeReadJson(res: Response): Promise<Record<string, unknown>> {
 }
 
 interface AiAssistantPanelProps {
+  projectId?: string;
   projectName?: string;
   projectDescription?: string | null;
   projectUnits: UnitSystem;
@@ -47,7 +48,32 @@ interface AiAssistantPanelProps {
   onResetChat?: () => Promise<void>;
 }
 
+const STAGE1_PRESETS = [
+  {
+    label: "Desk Lamp",
+    prompt:
+      "I want to create a modern adjustable desk lamp with a circular aluminium base (130 mm diameter), a two-joint adjustable arm, an LED head, and a USB-C charging port cutout. Total height around 320 mm.",
+  },
+  {
+    label: "RPi 5 Case",
+    prompt:
+      "Compact ventilated Raspberry Pi 5 desktop enclosure, 95 mm x 68 mm x 32 mm, snap-fit detachable top lid, USB-C and micro-HDMI cutouts, 2.4 mm PETG walls for FDM printing.",
+  },
+  {
+    label: "Phone Stand",
+    prompt:
+      "Weighted angled desktop smartphone stand, 85 mm wide x 95 mm deep x 115 mm tall, 65-degree viewing angle, bottom charging cable pass-through slot, 3 mm PLA walls.",
+  },
+];
+
+const POST_BUILD_CHIPS = [
+  { label: "+0.5 mm walls", prompt: "Increase wall thickness by 0.5 mm for stronger FDM rigidity." },
+  { label: "2 mm top fillets", prompt: "Add smooth 2 mm fillets to the top edges." },
+  { label: "Switch to PETG", prompt: "Change material to PETG for improved heat resistance." },
+];
+
 export function AiAssistantPanel({
+  projectId,
   projectName,
   projectDescription,
   projectUnits,
@@ -69,14 +95,18 @@ export function AiAssistantPanel({
   const setInterpretation = useWorkspaceStore((s) => s.setInterpretation);
   const setApprovedAssumption = useWorkspaceStore((s) => s.setApprovedAssumption);
   const setClarificationAnswer = useWorkspaceStore((s) => s.setClarificationAnswer);
+  const selectComponent = useWorkspaceStore((s) => s.selectComponent);
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
   const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
 
+  const draftStorageKey = projectId ? `formfactor:draft:${projectId}` : null;
   const initialDraft = (projectDescription || "").trim();
   const [promptInput, setPromptInput] = useState(initialDraft);
   const prefilledRef = useRef(Boolean(initialDraft));
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const [units, setUnits] = useState<UnitSystem>(projectUnits);
   const [profileCode, setProfileCode] = useState<string>(
     projectProcess === "sla"
@@ -85,6 +115,64 @@ export function AiAssistantPanel({
         ? "cnc_3axis_framework"
         : "fdm_large_300"
   );
+
+  // Restore any unsent prompt draft, checked assumptions, or clarification answers on refresh
+  useEffect(() => {
+    if (!draftStorageKey) return;
+    try {
+      const raw = window.sessionStorage.getItem(draftStorageKey);
+      if (!raw) return;
+      const saved = JSON.parse(raw) as {
+        promptInput?: string;
+        approvedAssumptions?: Record<string, string>;
+        clarificationAnswers?: Record<string, string>;
+      };
+      if (saved.promptInput && saved.promptInput.trim()) {
+        setPromptInput(saved.promptInput);
+        prefilledRef.current = true;
+      }
+      if (saved.approvedAssumptions && Object.keys(saved.approvedAssumptions).length > 0) {
+        useWorkspaceStore.setState({ approvedAssumptions: saved.approvedAssumptions });
+      }
+      if (saved.clarificationAnswers && Object.keys(saved.clarificationAnswers).length > 0) {
+        useWorkspaceStore.setState({ clarificationAnswers: saved.clarificationAnswers });
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, [draftStorageKey]);
+
+  // Persist unsent draft & Stage 2 checkbox/answer inputs locally across accidental refreshes
+  useEffect(() => {
+    if (!draftStorageKey) return;
+    try {
+      window.sessionStorage.setItem(
+        draftStorageKey,
+        JSON.stringify({
+          promptInput,
+          approvedAssumptions,
+          clarificationAnswers,
+        })
+      );
+    } catch {
+      // ignore storage errors
+    }
+  }, [draftStorageKey, promptInput, approvedAssumptions, clarificationAnswers]);
+
+  // Auto-resize composer textarea cleanly up to 180px
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(Math.max(el.scrollHeight, 64), 180)}px`;
+  }, [promptInput]);
+
+  // Scroll conversation to bottom when new messages or Stage 2 spec review arrive
+  useEffect(() => {
+    const el = scrollBodyRef.current;
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+  }, [messages.length, interpretation]);
 
   // Auto-populate prompt & engineering defaults when project loads on a fresh workspace
   useEffect(() => {
@@ -321,6 +409,13 @@ export function AiAssistantPanel({
               title="Restart conversation"
               onClick={async () => {
                 await onResetChat();
+                if (draftStorageKey) {
+                  try {
+                    window.sessionStorage.removeItem(draftStorageKey);
+                  } catch {
+                    // ignore
+                  }
+                }
                 setPromptInput((projectDescription || "").trim());
                 prefilledRef.current = Boolean((projectDescription || "").trim());
               }}
@@ -382,7 +477,7 @@ export function AiAssistantPanel({
       </div>
 
       {/* Scrollable Conversation & Clarification Body */}
-      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+      <div ref={scrollBodyRef} className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
         {jobError && (
           <div
             role="alert"
@@ -627,77 +722,147 @@ export function AiAssistantPanel({
         )}
       </div>
 
-      {/* Bottom Prompt Input */}
+      {/* Upgraded Unified AI Prompt Composer */}
       <form
         onSubmit={handleInterpretOrModify}
         className="p-3 border-t border-[var(--border-subtle)] bg-[var(--bg-canvas)] space-y-2"
       >
-        {refImageName && (
-          <div className="flex items-center justify-between px-2.5 py-1 border border-[#FF7139] bg-[var(--bg-surface)] text-[11px] font-tech">
-            <span className="truncate text-[#FF7139]">REF IMAGE: {refImageName}</span>
+        {/* Contextual Quick-Action Chips */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          {cadIr
+            ? POST_BUILD_CHIPS.map((chip) => (
+                <button
+                  key={chip.label}
+                  type="button"
+                  disabled={isBusy}
+                  onClick={() => {
+                    setPromptInput(chip.prompt);
+                    textareaRef.current?.focus();
+                  }}
+                  className="px-2 py-0.5 text-[10px] font-tech border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[#FF7139] hover:text-[#FF7139] disabled:opacity-40 transition-colors cursor-pointer"
+                >
+                  {chip.label}
+                </button>
+              ))
+            : messages.length === 0
+              ? STAGE1_PRESETS.map((preset) => (
+                  <button
+                    key={preset.label}
+                    type="button"
+                    disabled={isBusy}
+                    onClick={() => {
+                      setPromptInput(preset.prompt);
+                      textareaRef.current?.focus();
+                    }}
+                    className="px-2 py-0.5 text-[10px] font-tech border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[#FF7139] hover:text-[#FF7139] disabled:opacity-40 transition-colors cursor-pointer"
+                  >
+                    {preset.label}
+                  </button>
+                ))
+              : null}
+        </div>
+
+        {/* Unified Composer Surface with Focus Ring */}
+        <div className="border border-[var(--border-strong)] bg-[var(--bg-surface)] focus-within:border-[#FF7139] transition-colors">
+          {/* Active Scope / Reference Image Context Strip */}
+          {(selectedComponentKey || refImageName) && (
+            <div className="px-2.5 pt-2 flex flex-wrap items-center gap-1.5">
+              {cadIr && selectedComponentKey && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-tech font-semibold border border-[#FF7139] bg-[var(--bg-canvas)] text-[#FF7139]">
+                  <span>PART: {selectedComponentKey}</span>
+                  <button
+                    type="button"
+                    title="Switch to full assembly"
+                    onClick={() => selectComponent(null)}
+                    className="hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              )}
+              {refImageName && (
+                <span className="inline-flex items-center gap-1.5 px-2 py-0.5 text-[10px] font-tech font-semibold border border-[#FF7139] bg-[var(--bg-canvas)] text-[#FF7139] max-w-full">
+                  <span className="truncate">REF: {refImageName}</span>
+                  <button
+                    type="button"
+                    title="Remove reference image"
+                    onClick={() => {
+                      setRefImageName(null);
+                      setRefImageBase64(null);
+                      setRefImageMime(null);
+                    }}
+                    className="hover:text-[var(--text-primary)] cursor-pointer"
+                  >
+                    <X className="w-3 h-3" />
+                  </button>
+                </span>
+              )}
+            </div>
+          )}
+
+          <textarea
+            ref={textareaRef}
+            rows={3}
+            value={promptInput}
+            onChange={(e) => setPromptInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && !e.shiftKey) {
+                e.preventDefault();
+                if (promptInput.trim() && !isBusy) {
+                  void handleInterpretOrModify(e as unknown as React.FormEvent);
+                }
+              }
+            }}
+            placeholder={
+              cadIr
+                ? selectedComponentKey
+                  ? `Describe changes for ${selectedComponentKey} (e.g. "Make 15% wider" or "Add 4 mm mounting bore")…`
+                  : 'Iterate on the assembly (e.g. "Add ventilation slots", "Thicken walls to 2.8 mm")…'
+                : "Describe your product, target dimensions, material, and mounting/port needs…"
+            }
+            className="w-full px-3 pt-2.5 pb-1.5 text-[13px] leading-relaxed bg-transparent text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none resize-none"
+          />
+
+          {/* Integrated Composer Action Bar */}
+          <div className="px-2.5 pb-2 pt-1 flex items-center justify-between gap-2 border-t border-[var(--border-subtle)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                onChange={handleImageSelect}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={isBusy || Boolean(cadIr)}
+                onClick={() => fileInputRef.current?.click()}
+                title="Attach a reference image (analyzed via Bedrock Nova Pro)"
+                className="inline-flex items-center gap-1.5 px-2 py-1 text-[11px] font-tech border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:border-[#FF7139] hover:text-[var(--text-primary)] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed"
+              >
+                <ImagePlus className="w-3.5 h-3.5" />
+                <span>Photo</span>
+              </button>
+              <span className="hidden sm:inline text-[10px] font-tech text-[var(--text-muted)] truncate">
+                Enter to send · Shift+Enter newline
+              </span>
+            </div>
+
             <button
-              type="button"
-              onClick={() => {
-                setRefImageName(null);
-                setRefImageBase64(null);
-                setRefImageMime(null);
-              }}
-              className="ml-2 text-[var(--text-muted)] hover:text-[var(--text-primary)] cursor-pointer"
+              type="submit"
+              disabled={isBusy || !promptInput.trim()}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-40 transition-colors cursor-pointer disabled:cursor-not-allowed shrink-0"
             >
-              <X className="w-3.5 h-3.5" />
+              {isBusy ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : cadIr ? (
+                <Wrench className="w-3.5 h-3.5" />
+              ) : (
+                <Send className="w-3.5 h-3.5" />
+              )}
+              <span>{cadIr ? "Apply Edit" : "Analyze Idea"}</span>
             </button>
           </div>
-        )}
-
-        <textarea
-          rows={3}
-          value={promptInput}
-          onChange={(e) => setPromptInput(e.target.value)}
-          placeholder={
-            cadIr
-              ? selectedComponentKey
-                ? `Modify ${selectedComponentKey} (e.g. "Make it 15% wider" or "Change material to aluminium")…`
-                : 'Refine design (e.g. "Add two ventilation slots", "Increase wall thickness to 2.5 mm")…'
-              : "Describe your physical product idea with key dimensions and requirements…"
-          }
-          className="w-full px-2.5 py-2 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] focus:border-[#FF7139] focus:outline-none resize-none"
-        />
-
-        <div className="flex items-center justify-between gap-2">
-          <div>
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/png,image/jpeg,image/webp"
-              onChange={handleImageSelect}
-              className="hidden"
-            />
-            <button
-              type="button"
-              disabled={isBusy || Boolean(cadIr)}
-              onClick={() => fileInputRef.current?.click()}
-              title="Attach a reference image (analyzed via Bedrock Nova Pro)"
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-tech border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
-            >
-              <ImagePlus className="w-3.5 h-3.5" />
-              <span>REF PHOTO</span>
-            </button>
-          </div>
-
-          <button
-            type="submit"
-            disabled={isBusy || !promptInput.trim()}
-            className="inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] disabled:opacity-45 cursor-pointer disabled:cursor-not-allowed"
-          >
-            {isBusy ? (
-              <Loader2 className="w-3.5 h-3.5 animate-spin" />
-            ) : cadIr ? (
-              <Wrench className="w-3.5 h-3.5" />
-            ) : (
-              <Send className="w-3.5 h-3.5" />
-            )}
-            <span>{cadIr ? "Apply Edit" : "Analyze Idea"}</span>
-          </button>
         </div>
       </form>
     </aside>

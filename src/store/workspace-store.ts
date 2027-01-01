@@ -105,6 +105,7 @@ interface WorkspaceState {
   redo: () => void;
 
   setJobStatus: (status: CadJobStatus | "idle", error?: string | null) => void;
+  setGlbDataUrl: (url: string | null) => void;
   setBuildOutput: (output: {
     cadIr: CadIrDocument;
     boundingBoxMm: { x: number; y: number; z: number } | null;
@@ -268,6 +269,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
   setJobStatus: (jobStatus, error = null) =>
     set({ jobStatus, jobError: error }),
+
+  setGlbDataUrl: (glbDataUrl) => set({ glbDataUrl }),
 
   setBuildOutput: (output) => {
     const glbFile = output.files.find((f) => f.format === "glb");
