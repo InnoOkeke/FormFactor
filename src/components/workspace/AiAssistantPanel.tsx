@@ -41,7 +41,17 @@ const STAGE1_PRESETS = [
   {
     label: "GT Sports Car",
     prompt:
-      "1:24 scale mid-engine GT sports coupe (195 mm long x 86 mm wide x 54 mm tall) with sculpted aerodynamic red body, recessed wheel arches, 4 five-spoke alloy wheels with rubber tires, carbon front splitter, twin-pylon GT rear wing, rear diffuser, and transparent tinted acrylic canopy revealing twin bucket seats, center console, dashboard, and 3-spoke steering wheel.",
+      "1:24 scale mid-engine GT sports coupe (195 mm long x 86 mm wide x 54 mm tall) with sculpted red aerodynamic body, recessed wheel arches, 4 five-spoke alloy wheels with rubber tires, LED headlights, rear taillight bar, quad exhausts, carbon front splitter, twin-pylon GT rear wing, rear diffuser, and transparent tinted acrylic canopy revealing twin bucket seats, center console, dashboard, and 3-spoke steering wheel.",
+  },
+  {
+    label: "Fluted Planter",
+    prompt:
+      "Modern sage-ceramic style fluted architectural desk planter (96 mm diameter x 98 mm tall) with 18 sculpted vertical ribs, clean drainage hole, and a matching saucer base for 3D printing.",
+  },
+  {
+    label: "Headset Stand",
+    prompt:
+      "Minimalist gaming and studio headphone stand (225 mm tall) with a weighted matte charcoal circular base, sweeping brushed aluminum curved support spine, and contoured orange padded headband cradle.",
   },
   {
     label: "Desk Lamp",
@@ -49,10 +59,21 @@ const STAGE1_PRESETS = [
       "Modern Dieter Rams architectural desk lamp with circular brushed aluminium base (130 mm diameter), anodized orange knurled dimmer knob, smooth 3D swept tubular arm, chamfered LED lamp head, and USB-C charging port cutout. Total height around 240 mm.",
   },
   {
+    label: "Quad Drone",
+    prompt:
+      "Compact 170 mm matte carbon X-frame quadcopter drone with chamfered avionics canopy, protective prop guards, and 4 safety-orange three-blade rotors.",
+  },
+  {
     label: "RPi 5 Case",
     prompt:
       "Compact ventilated Raspberry Pi 5 desktop enclosure, 95 mm x 68 mm x 32 mm, interlocking detachable top lid, M3 screw bosses, cooling vent grille, USB-C cutout, 2.4 mm PETG walls for FDM printing.",
   },
+];
+
+const CREATOR_POST_BUILD_CHIPS = [
+  { label: "Make 15% larger", prompt: "Scale the overall design up by 15% while keeping all proportions and connections clean." },
+  { label: "Cobalt blue finish", prompt: "Change the main body finish to glossy cobalt blue (#1D5FB8) with brushed aluminum accents." },
+  { label: "Add more detail", prompt: "Add subtle chamfered accents and extra realistic surface details to make it look like a showroom product." },
 ];
 
 const POST_BUILD_CHIPS = [
@@ -72,6 +93,7 @@ export function AiAssistantPanel({
   onSaveCadIrDraft,
   onResetChat,
 }: AiAssistantPanelProps) {
+  const studioMode = useWorkspaceStore((s) => s.studioMode);
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
   const interpretation = useWorkspaceStore((s) => s.interpretation);
@@ -855,8 +877,8 @@ export function AiAssistantPanel({
       >
         {/* Contextual Quick-Action Chips */}
         <div className="flex flex-wrap items-center gap-1.5">
-          {cadIr
-            ? POST_BUILD_CHIPS.map((chip) => (
+          {cadIr || cadqueryScript
+            ? (studioMode === "creator" ? CREATOR_POST_BUILD_CHIPS : POST_BUILD_CHIPS).map((chip) => (
                 <button
                   key={chip.label}
                   type="button"

@@ -44,6 +44,8 @@ export default function ProjectWorkspacePage() {
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
+  const studioMode = useWorkspaceStore((s) => s.studioMode);
+  const setStudioMode = useWorkspaceStore((s) => s.setStudioMode);
   const files = useWorkspaceStore((s) => s.files);
   const glbDataUrl = useWorkspaceStore((s) => s.glbDataUrl);
   const undoStack = useWorkspaceStore((s) => s.undoStack);
@@ -1135,8 +1137,37 @@ export default function ProjectWorkspacePage() {
           )}
         </div>
 
-        {/* Studio Controls: Undo / Redo / Save Version / Theme */}
+        {/* Studio Controls: Creator/Engineer Mode / Undo / Redo / Save Version / Theme */}
         <div className="flex items-center gap-1.5">
+          {/* Creator vs Engineer Mode Switcher */}
+          <div
+            role="group"
+            aria-label="Studio experience mode"
+            className="hidden sm:inline-flex border border-[var(--border-strong)] bg-[var(--bg-canvas)] text-[10px] font-tech mr-1"
+          >
+            <button
+              type="button"
+              onClick={() => setStudioMode("creator")}
+              className="px-2 py-1 font-semibold transition-colors cursor-pointer"
+              style={{
+                backgroundColor: studioMode === "creator" ? "#FF7139" : "transparent",
+                color: studioMode === "creator" ? "#171A1F" : "var(--text-secondary)",
+              }}
+            >
+              CREATOR
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode("engineer")}
+              className="px-2 py-1 font-semibold border-l border-[var(--border-subtle)] transition-colors cursor-pointer"
+              style={{
+                backgroundColor: studioMode === "engineer" ? "#FF7139" : "transparent",
+                color: studioMode === "engineer" ? "#171A1F" : "var(--text-secondary)",
+              }}
+            >
+              ENGINEER
+            </button>
+          </div>
           {savingNotice ? (
             <span className="hidden md:inline-flex items-center gap-1 text-[11px] font-tech text-[#267A61] mr-1">
               <Check className="w-3.5 h-3.5" />

@@ -772,3 +772,418 @@ def sculpted_canopy(
             pass
 
     return canopy
+
+
+def car_accent_kit(
+    width: float = 78.0,
+    nose_x: float = 91.0,
+    tail_x: float = -95.0,
+    front_z: float = 17.5,
+    rear_z: float = 25.0,
+    exhaust_z: float = 9.5,
+) -> tuple[cq.Workplane, cq.Workplane, cq.Workplane]:
+    """
+    Automotive detailing kit returning (headlights_wp, taillight_bar_wp, quad_exhaust_wp)
+    in global car coordinates (+X front, -X rear).
+    """
+    hl_y = width * 0.30
+    left_hl = (
+        cq.Workplane("XY")
+        .box(10.0, 14.0, 4.2, centered=(True, True, True))
+        .rotate((0, 0, 0), (0, 0, 1), -12.0)
+        .translate((nose_x - 7.0, hl_y, front_z))
+    )
+    right_hl = (
+        cq.Workplane("XY")
+        .box(10.0, 14.0, 4.2, centered=(True, True, True))
+        .rotate((0, 0, 0), (0, 0, 1), 12.0)
+        .translate((nose_x - 7.0, -hl_y, front_z))
+    )
+    headlights = left_hl.union(right_hl)
+
+    taillight = (
+        cq.Workplane("XY")
+        .box(5.0, width * 0.72, 3.8, centered=(True, True, True))
+        .translate((tail_x + 1.5, 0.0, rear_z))
+    )
+
+    exhausts: cq.Workplane | None = None
+    for ey in (-14.0, -7.0, 7.0, 14.0):
+        pipe = (
+            cq.Workplane("YZ")
+            .circle(2.5)
+            .extrude(11.0)
+            .translate((tail_x - 2.0, ey, exhaust_z))
+        )
+        bore = (
+            cq.Workplane("YZ")
+            .circle(1.5)
+            .extrude(6.0)
+            .translate((tail_x - 2.5, ey, exhaust_z))
+        )
+        tip = pipe.cut(bore)
+        exhausts = tip if exhausts is None else exhausts.union(tip)
+    assert exhausts is not None
+    return headlights, taillight, exhausts
+
+
+# ============================================================================
+# 3. EVERYDAY, HOME, DESK, GAMING & CREATIVE GENERATORS (FOR EVERYONE!)
+# ============================================================================
+
+def fluted_planter(
+    outer_r: float = 48.0,
+    height: float = 96.0,
+    wall: float = 4.2,
+    ribs: int = 18,
+    drainage_hole: bool = True,
+) -> cq.Workplane:
+    """
+    Architectural fluted/ribbed ceramic-style planter or desk organizer (base at Z=0).
+    """
+    bot_r = outer_r * 0.82
+    top_r = outer_r
+    shell = (
+        cq.Workplane("XY")
+        .circle(bot_r)
+        .workplane(offset=height)
+        .circle(top_r)
+        .loft(combine=True, ruled=True)
+    )
+    n = max(8, min(28, int(ribs)))
+    rib_r = max(2.2, (2.0 * math.pi * outer_r / n) * 0.34)
+    for i in range(n):
+        ang = 2.0 * math.pi * i / n
+        p0 = (bot_r * math.cos(ang), bot_r * math.sin(ang), 2.5)
+        p1 = (top_r * math.cos(ang), top_r * math.sin(ang), height - 2.5)
+        rib = swept_tube([p0, p1], radius=rib_r)
+        shell = shell.union(rib)
+
+    # Smooth top lip collar
+    collar = (
+        cq.Workplane("XY")
+        .circle(top_r + rib_r * 0.35)
+        .extrude(5.0)
+        .translate((0, 0, height - 5.0))
+    )
+    shell = shell.union(collar)
+    shell = _safe_chamfer(shell, 1.4, ">Z")
+
+    # Inner hollow cavity
+    cavity = (
+        cq.Workplane("XY")
+        .circle(max(8.0, bot_r - wall))
+        .workplane(offset=height - wall + 2.0)
+        .circle(max(10.0, top_r - wall))
+        .loft(combine=True, ruled=True)
+        .translate((0, 0, wall))
+    )
+    shell = shell.cut(cavity)
+
+    if drainage_hole:
+        hole = cq.Workplane("XY").circle(max(3.0, outer_r * 0.1)).extrude(wall + 4.0)
+        shell = shell.cut(hole)
+
+    return shell
+
+
+def ergonomic_mug(
+    outer_r: float = 41.0,
+    height: float = 94.0,
+    wall: float = 4.2,
+    handle_reach: float = 28.0,
+) -> cq.Workplane:
+    """Modern chamfered coffee mug / tumbler with smooth 3D spline-swept handle (base at Z=0)."""
+    cup = cq.Workplane("XY").circle(outer_r).extrude(height)
+    cup = _safe_chamfer(cup, 2.2, "<Z")
+    cup = _safe_chamfer(cup, 1.2, ">Z")
+
+    # Swept ergonomic C-handle anchored securely into the +X mug wall
+    h_pts = [
+        (outer_r - 2.5, 0.0, height * 0.74),
+        (outer_r + handle_reach * 0.72, 0.0, height * 0.76),
+        (outer_r + handle_reach, 0.0, height * 0.50),
+        (outer_r + handle_reach * 0.68, 0.0, height * 0.25),
+        (outer_r - 2.5, 0.0, height * 0.27),
+    ]
+    handle = swept_tube(h_pts, radius=max(4.5, wall * 1.25))
+    mug = cup.union(handle)
+
+    cavity = (
+        cq.Workplane("XY")
+        .circle(max(10.0, outer_r - wall))
+        .extrude(height - wall + 2.0)
+        .translate((0, 0, wall))
+    )
+    return mug.cut(cavity)
+
+
+def headset_stand(
+    base_r: float = 58.0,
+    height: float = 225.0,
+    cradle_w: float = 54.0,
+) -> cq.Workplane:
+    """Weighted architectural gaming / studio headphone stand with curved neck and headband cradle."""
+    base = cq.Workplane("XY").circle(base_r).extrude(14.0)
+    base = _safe_chamfer(base, 3.0, ">Z")
+
+    neck = swept_tube(
+        [
+            (-base_r * 0.35, 0.0, 10.0),
+            (-base_r * 0.42, 0.0, height * 0.45),
+            (-base_r * 0.12, 0.0, height * 0.82),
+            (6.0, 0.0, height - 14.0),
+        ],
+        radius=8.5,
+    )
+    stand = base.union(neck)
+
+    # Contoured curved headband cradle on top
+    cradle = (
+        cq.Workplane("XY")
+        .box(38.0, cradle_w, 12.0, centered=(True, True, False))
+        .translate((8.0, 0.0, height - 18.0))
+    )
+    cradle = _safe_fillet(cradle, 6.0, "|Z")
+    lip_l = (
+        cq.Workplane("XY")
+        .box(38.0, 6.0, 18.0, centered=(True, True, False))
+        .translate((8.0, cradle_w * 0.5 - 3.0, height - 16.0))
+    )
+    lip_r = (
+        cq.Workplane("XY")
+        .box(38.0, 6.0, 18.0, centered=(True, True, False))
+        .translate((8.0, -cradle_w * 0.5 + 3.0, height - 16.0))
+    )
+    stand = stand.union(cradle).union(lip_l).union(lip_r)
+    return stand
+
+
+def phone_dock(
+    width: float = 82.0,
+    depth: float = 92.0,
+    angle_deg: float = 65.0,
+    wall: float = 5.0,
+    cable_slot: bool = True,
+) -> cq.Workplane:
+    """Weighted angled smartphone/tablet desk dock with front retention lip and charging cable channel."""
+    base = cq.Workplane("XY").box(depth, width, 12.0, centered=(True, True, False))
+    base = _safe_fillet(base, 6.0, "|Z")
+    base = _safe_chamfer(base, 1.8, ">Z")
+
+    tilt = max(45.0, min(80.0, float(angle_deg)))
+    back_h = 105.0
+    backrest = (
+        cq.Workplane("XY")
+        .box(wall * 1.4, width * 0.88, back_h, centered=(True, True, False))
+        .rotate((0, 0, 0), (0, 1, 0), -(90.0 - tilt))
+        .translate((-depth * 0.08, 0.0, 8.0))
+    )
+    backrest = _safe_fillet(backrest, 4.0, "|X")
+
+    ledge = (
+        cq.Workplane("XY")
+        .box(18.0, width * 0.88, 12.0, centered=(True, True, False))
+        .translate((depth * 0.24, 0.0, 10.0))
+    )
+    front_lip = (
+        cq.Workplane("XY")
+        .box(5.0, width * 0.88, 22.0, centered=(True, True, False))
+        .translate((depth * 0.34, 0.0, 10.0))
+    )
+
+    dock = base.union(backrest).union(ledge).union(front_lip)
+
+    if cable_slot:
+        slot = (
+            cq.Workplane("XY")
+            .box(depth * 0.72, 16.0, 26.0, centered=(True, True, False))
+            .translate((depth * 0.14, 0.0, 0.0))
+        )
+        dock = dock.cut(slot)
+
+    return dock
+
+
+def smart_speaker(
+    radius: float = 52.0,
+    height: float = 128.0,
+    grille_rings: int = 8,
+) -> tuple[cq.Workplane, cq.Workplane]:
+    """
+    Modern tapered architectural smart speaker returning (body_wp, top_control_cap_wp).
+    """
+    body = (
+        cq.Workplane("XY")
+        .circle(radius)
+        .workplane(offset=height * 0.88)
+        .circle(radius * 0.90)
+        .loft(combine=True, ruled=True)
+    )
+    body = _safe_chamfer(body, 2.5, "<Z")
+
+    # Recessed acoustic grille grooves around the mid-section
+    n = max(4, min(14, int(grille_rings)))
+    z_start = height * 0.16
+    z_span = height * 0.56
+    for i in range(n):
+        gz = z_start + (z_span * i / max(1, n - 1))
+        frac = gz / (height * 0.88)
+        r_at_z = radius * (1.0 - 0.10 * frac)
+        outer_ring = cq.Workplane("XY").circle(r_at_z + 2.0).extrude(2.0).translate((0, 0, gz))
+        inner_core = cq.Workplane("XY").circle(r_at_z - 1.6).extrude(2.4).translate((0, 0, gz - 0.2))
+        body = body.cut(outer_ring.cut(inner_core))
+
+    top_cap = (
+        cq.Workplane("XY")
+        .circle(radius * 0.89)
+        .extrude(height * 0.13)
+        .translate((0, 0, height * 0.86))
+    )
+    top_cap = _safe_chamfer(top_cap, 3.0, ">Z")
+    # Recessed touch indicator ring on top
+    ring_cut = (
+        cq.Workplane("XY")
+        .circle(radius * 0.52)
+        .circle(radius * 0.44)
+        .extrude(2.0)
+        .translate((0, 0, height * 0.99 - 1.6))
+    )
+    top_cap = top_cap.cut(ring_cut)
+    return body, top_cap
+
+
+def drone_frame(
+    arm_span: float = 168.0,
+    body_w: float = 44.0,
+    body_l: float = 76.0,
+    arm_w: float = 10.0,
+    thickness: float = 5.0,
+) -> cq.Workplane:
+    """X-frame quadcopter chassis with chamfered avionics bay, 4 motor mounts, and prop guards (base at Z=0)."""
+    core = cq.Workplane("XY").box(body_l, body_w, thickness * 2.6, centered=(True, True, False))
+    core = _safe_fillet(core, 8.0, "|Z")
+    core = _safe_chamfer(core, 2.0, ">Z")
+
+    half = arm_span * 0.5
+    frame = core
+    for sx in (1.0, -1.0):
+        for sy in (1.0, -1.0):
+            mx, my = sx * half * 0.72, sy * half * 0.72
+            arm_len = math.hypot(mx, my)
+            ang = math.degrees(math.atan2(my, mx))
+            arm = (
+                cq.Workplane("XY")
+                .box(arm_len, arm_w, thickness, centered=(True, True, False))
+                .translate((arm_len * 0.5, 0.0, 2.0))
+                .rotate((0, 0, 0), (0, 0, 1), ang)
+            )
+            motor_cup = (
+                cq.Workplane("XY")
+                .circle(9.5)
+                .extrude(thickness + 7.0)
+                .translate((mx, my, 1.0))
+            )
+            guard_outer = cq.Workplane("XY").circle(36.0).extrude(6.5).translate((mx, my, 3.0))
+            guard_inner = cq.Workplane("XY").circle(32.5).extrude(8.5).translate((mx, my, 2.0))
+            guard = guard_outer.cut(guard_inner)
+            frame = frame.union(arm).union(motor_cup).union(guard)
+
+    return frame
+
+
+def drone_propeller(
+    radius: float = 30.0,
+    blades: int = 3,
+    hub_r: float = 4.5,
+) -> cq.Workplane:
+    """Pitched multi-blade quadcopter rotor centered at origin (Z=0 hub bottom)."""
+    prop = cq.Workplane("XY").circle(hub_r).extrude(5.5)
+    prop = _safe_chamfer(prop, 1.2, ">Z")
+    n = max(2, min(4, int(blades)))
+    for i in range(n):
+        ang = i * (360.0 / n)
+        blade = (
+            cq.Workplane("XY")
+            .box(radius - hub_r * 0.5, 6.2, 1.8, centered=(True, True, True))
+            .rotate((0, 0, 0), (1, 0, 0), 16.0)
+            .translate((hub_r * 0.5 + (radius - hub_r * 0.5) * 0.5, 0.0, 2.8))
+            .rotate((0, 0, 0), (0, 0, 1), ang)
+        )
+        prop = prop.union(blade)
+    return prop
+
+
+def threaded_jar(
+    radius: float = 40.0,
+    height: float = 80.0,
+    wall: float = 3.4,
+    lid_height: float = 16.0,
+) -> tuple[cq.Workplane, cq.Workplane]:
+    """Matching cylindrical storage jar and fluted tactile grip lid returning (jar_wp, lid_wp)."""
+    jar = cq.Workplane("XY").circle(radius).extrude(height - lid_height + 6.0)
+    jar = _safe_chamfer(jar, 2.0, "<Z")
+    neck = (
+        cq.Workplane("XY")
+        .circle(radius - wall * 0.75)
+        .extrude(8.0)
+        .translate((0, 0, height - lid_height + 5.0))
+    )
+    jar = jar.union(neck)
+    jar_cav = (
+        cq.Workplane("XY")
+        .circle(max(8.0, radius - wall * 1.4))
+        .extrude(height - lid_height + 12.0)
+        .translate((0, 0, wall))
+    )
+    jar = jar.cut(jar_cav)
+
+    lid = knurled_knob(radius=radius + 1.0, height=lid_height, flutes=20, bore_r=0.0)
+    lid_pocket = (
+        cq.Workplane("XY")
+        .circle(radius - wall * 0.65)
+        .extrude(lid_height - 4.0)
+        .translate((0, 0, -0.5))
+    )
+    lid = lid.cut(lid_pocket).translate((0, 0, height - lid_height + 2.0))
+    return jar, lid
+
+
+def spur_gear(
+    pitch_r: float = 26.0,
+    teeth: int = 18,
+    thickness: float = 8.0,
+    bore_r: float = 5.0,
+) -> cq.Workplane:
+    """Toothed mechanical spur gear with central shaft bore and circular lightening holes (base at Z=0)."""
+    n = max(8, min(48, int(teeth)))
+    mod = (2.0 * pitch_r) / n
+    root_r = max(bore_r + 3.0, pitch_r - 1.15 * mod)
+    tip_r = pitch_r + 0.95 * mod
+
+    pts: list[tuple[float, float]] = []
+    step = (2.0 * math.pi) / n
+    for i in range(n):
+        a0 = i * step
+        pts.append((root_r * math.cos(a0), root_r * math.sin(a0)))
+        pts.append((root_r * math.cos(a0 + step * 0.18), root_r * math.sin(a0 + step * 0.18)))
+        pts.append((tip_r * math.cos(a0 + step * 0.30), tip_r * math.sin(a0 + step * 0.30)))
+        pts.append((tip_r * math.cos(a0 + step * 0.56), tip_r * math.sin(a0 + step * 0.56)))
+        pts.append((root_r * math.cos(a0 + step * 0.68), root_r * math.sin(a0 + step * 0.68)))
+
+    gear = cq.Workplane("XY").polyline(pts).close().extrude(thickness)
+    if bore_r > 0:
+        gear = gear.cut(cq.Workplane("XY").circle(bore_r).extrude(thickness + 2.0).translate((0, 0, -1.0)))
+
+    if root_r - bore_r > 11.0:
+        hole_ring_r = (root_r + bore_r) * 0.52
+        hole_r = min(4.5, (root_r - bore_r) * 0.24)
+        for j in range(6):
+            ang = j * (math.pi / 3.0)
+            hx, hy = hole_ring_r * math.cos(ang), hole_ring_r * math.sin(ang)
+            gear = gear.cut(
+                cq.Workplane("XY").circle(hole_r).extrude(thickness + 2.0).translate((hx, hy, -1.0))
+            )
+
+    return gear
+

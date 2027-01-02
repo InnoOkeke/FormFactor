@@ -12,6 +12,7 @@ import type { CadJobStatus } from "@/lib/database.types";
 export type CameraPreset = "iso" | "front" | "side" | "top" | "fit";
 export type ViewportRenderMode = "shaded_edges" | "solid" | "wireframe";
 export type ViewportTheme = "dark" | "light";
+export type StudioMode = "creator" | "engineer";
 
 export interface ChatMessage {
   id: string;
@@ -83,7 +84,8 @@ interface WorkspaceState {
   versions: SavedVersionSnapshot[];
   activeVersionNumber: number;
 
-  // Viewport Controls (Viewport defaults to dark mode independently of app theme)
+  // Viewport & Studio Experience Controls
+  studioMode: StudioMode;
   viewportTheme: ViewportTheme;
   renderMode: ViewportRenderMode;
   cameraPreset: CameraPreset;
@@ -93,6 +95,8 @@ interface WorkspaceState {
   showDimensions: boolean;
   sectionEnabled: boolean;
   sectionHeightRatio: number;
+  explodeRatio: number;
+  turntableEnabled: boolean;
 
   // Actions
   setInterpretation: (
@@ -128,6 +132,12 @@ interface WorkspaceState {
   toggleIsolateComponent: (key: string | null) => void;
   renameComponent: (key: string, nextName: string) => void;
   updateComponentMaterial: (key: string, materialCode: CadComponent["material_code"]) => void;
+  updateComponentAppearance: (
+    key: string,
+    colorHex: string,
+    materialCode?: CadComponent["material_code"]
+  ) => void;
+  updateScriptParameter: (paramName: string, nextValue: number) => void;
   updateComponentTransform: (
     key: string,
     axisIndex: 0 | 1 | 2,
@@ -143,13 +153,16 @@ interface WorkspaceState {
   duplicateComponent: (key: string) => void;
   deleteComponent: (key: string) => void;
 
-  // Viewport controls
+  // Viewport & Studio controls
+  setStudioMode: (mode: StudioMode) => void;
   setViewportTheme: (theme: ViewportTheme) => void;
   setRenderMode: (mode: ViewportRenderMode) => void;
   triggerCameraPreset: (preset: CameraPreset) => void;
   toggleDimensions: () => void;
   setSectionEnabled: (enabled: boolean) => void;
   setSectionHeightRatio: (ratio: number) => void;
+  setExplodeRatio: (ratio: number) => void;
+  toggleTurntable: () => void;
 
   // Versioning
   saveVersionSnapshot: (summary?: string) => SavedVersionSnapshot | null;
@@ -187,15 +200,18 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   versions: [],
   activeVersionNumber: 1,
 
+  studioMode: "creator",
   viewportTheme: "dark",
-  renderMode: "shaded_edges",
+  renderMode: "solid",
   cameraPreset: "iso",
   cameraNonce: 0,
   selectedComponentKey: null,
   isolatedComponentKey: null,
-  showDimensions: true,
+  showDimensions: false,
   sectionEnabled: false,
   sectionHeightRatio: 0.5,
+  explodeRatio: 0,
+  turntableEnabled: false,
 
   setInterpretation: (interpretation, imageAnalysis) =>
     set((state) => ({
@@ -329,7 +345,54 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     const comp = next.components.find((c) => c.component_key === key);
     if (!comp) return;
     comp.material_code = materialCode;
-    get().setCadIr(next, true);
+    // Update live PBR look on existing OpenCascade GLB immediately without wiping preview
+    set({ cadIr: next });
+  },
+
+  updateComponentAppearance: (key, colorHex, materialCode) => {
+    const state = get();
+    if (!state.cadIr) return;
+    const next = cloneIr(state.cadIr);
+    const comp = next.components.find((c) => c.component_key === key);
+    if (!comp) return;
+    comp.color_hex = colorHex;
+    if (materialCode) {
+      comp.material_code = materialCode;
+    }
+
+    // Keep Engine v3 Python script synced when exact part key is present
+    let nextScript = state.cadqueryScript;
+    if (nextScript) {
+      const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      const blockRegex = new RegExp(
+        `(["']key["']\\s*:\\s*["']${escapedKey}["'][\\s\\S]{0,240}?["']color["']\\s*:\\s*["'])#[0-9A-Fa-f]{6}(["'])`
+      );
+      if (blockRegex.test(nextScript)) {
+        nextScript = nextScript.replace(blockRegex, `$1${colorHex}$2`);
+      }
+      if (materialCode) {
+        const matRegex = new RegExp(
+          `(["']key["']\\s*:\\s*["']${escapedKey}["'][\\s\\S]{0,240}?["']material["']\\s*:\\s*["'])[a-z0-9_]+(["'])`
+        );
+        if (matRegex.test(nextScript)) {
+          nextScript = nextScript.replace(matRegex, `$1${materialCode}$2`);
+        }
+      }
+    }
+
+    set({ cadIr: next, cadqueryScript: nextScript });
+  },
+
+  updateScriptParameter: (paramName, nextValue) => {
+    const script = get().cadqueryScript;
+    if (!script || !Number.isFinite(nextValue)) return;
+    const escaped = paramName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const formatted = Number.isInteger(nextValue)
+      ? `${nextValue}.0`
+      : String(Number(nextValue.toFixed(2)));
+    const re = new RegExp(`^(${escaped}\\s*=\\s*)-?\\d+(?:\\.\\d+)?`, "m");
+    if (!re.test(script)) return;
+    set({ cadqueryScript: script.replace(re, `$1${formatted}`) });
   },
 
   updateComponentTransform: (key, axisIndex, field, value) => {
@@ -392,6 +455,11 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     }));
   },
 
+  setStudioMode: (studioMode) =>
+    set({
+      studioMode,
+      showDimensions: studioMode === "engineer",
+    }),
   setViewportTheme: (viewportTheme) => set({ viewportTheme }),
   setRenderMode: (renderMode) => set({ renderMode }),
   triggerCameraPreset: (cameraPreset) =>
@@ -400,6 +468,10 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ showDimensions: !state.showDimensions })),
   setSectionEnabled: (sectionEnabled) => set({ sectionEnabled }),
   setSectionHeightRatio: (sectionHeightRatio) => set({ sectionHeightRatio }),
+  setExplodeRatio: (explodeRatio) =>
+    set({ explodeRatio: Math.max(0, Math.min(1, explodeRatio)) }),
+  toggleTurntable: () =>
+    set((state) => ({ turntableEnabled: !state.turntableEnabled })),
 
   saveVersionSnapshot: (summary) => {
     const state = get();
@@ -456,5 +528,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       messages: [],
       selectedComponentKey: null,
       isolatedComponentKey: null,
+      explodeRatio: 0,
+      turntableEnabled: false,
     }),
 }));

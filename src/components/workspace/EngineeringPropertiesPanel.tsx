@@ -1,27 +1,109 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useMemo, useState } from "react";
 import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Copy,
   Download,
   Eye,
   History,
   Layers,
+  Paintbrush,
   ShieldCheck,
+  SlidersHorizontal,
   Trash2,
   XCircle,
 } from "lucide-react";
 import { compileCadIrToCadQueryPy } from "@/lib/cad-ir/codegen";
 import { MATERIAL_CATALOG } from "@/lib/materials-catalog";
 import type { CadComponent } from "@/lib/cad-ir/schema";
+import { QUICK_FINISH_SWATCHES } from "@/components/workspace/CadViewport";
 import {
   useWorkspaceStore,
   type GeneratedFileArtifact,
 } from "@/store/workspace-store";
+
+interface ScriptParamSlider {
+  name: string;
+  label: string;
+  value: number;
+  min: number;
+  max: number;
+  step: number;
+}
+
+const PARAM_LABEL_MAP: Record<string, string> = {
+  L: "Length",
+  W: "Width",
+  H: "Height",
+  R: "Radius",
+  D: "Depth",
+  T: "Thickness",
+  Z: "Z Offset",
+  X: "X Offset",
+  Y: "Y Offset",
+  COL: "Column",
+  ANG: "Angle",
+  DEG: "Angle (°)",
+};
+
+function formatParamLabel(name: string): string {
+  return name
+    .split("_")
+    .filter(Boolean)
+    .map((tok) => PARAM_LABEL_MAP[tok] ?? tok.charAt(0) + tok.slice(1).toLowerCase())
+    .join(" ");
+}
+
+function parseScriptParameters(script: string | null): ScriptParamSlider[] {
+  if (!script) return [];
+  const params: ScriptParamSlider[] = [];
+  const lines = script.split(/\r?\n/);
+  for (const line of lines) {
+    if (line.trim().startsWith("def ")) break;
+    const match = line.match(/^([A-Z][A-Z0-9_]{1,28})\s*=\s*(-?\d+(?:\.\d+)?)\s*(?:#.*)?$/);
+    if (!match) continue;
+    const name = match[1];
+    const value = parseFloat(match[2]);
+    if (!Number.isFinite(value) || value <= 0) continue;
+    const isCount = /(SPOKE|FIN|RIB|TEETH|BLADE|RING|COUNT|SLOT|FLUTE)/i.test(name);
+    const min = isCount ? Math.max(2, Math.floor(value * 0.5)) : Number(Math.max(0.5, value * 0.55).toFixed(1));
+    const max = isCount ? Math.min(36, Math.ceil(value * 1.6)) : Number(Math.max(value + 5, value * 1.55).toFixed(1));
+    const step = isCount ? 1 : value < 10 ? 0.2 : value < 40 ? 0.5 : 1;
+    params.push({
+      name,
+      label: formatParamLabel(name),
+      value,
+      min,
+      max,
+      step,
+    });
+    if (params.length >= 12) break;
+  }
+  return params;
+}
+
+function estimateFdmPrint(volumeCm3: number | null, massG: number | null) {
+  if (!volumeCm3 || volumeCm3 <= 0) return null;
+  // Standard 20% infill + 3 walls uses ~42% effective solid volume relative to full solid
+  const effectiveMassG = Math.max(4, (massG ?? volumeCm3 * 1.24) * 0.42);
+  // Typical modern 3D printer (~14 g/hour average with travel/walls/retraction)
+  const totalMinutes = Math.max(18, Math.round((effectiveMassG / 14) * 60));
+  const hrs = Math.floor(totalMinutes / 60);
+  const mins = totalMinutes % 60;
+  const timeLabel = hrs > 0 ? `${hrs}h ${mins}m` : `${mins}m`;
+  // Average PLA/PETG spool ~$22/kg ($0.022/g)
+  const costUsd = Math.max(0.15, effectiveMassG * 0.022);
+  return {
+    effectiveMassG: Math.round(effectiveMassG),
+    timeLabel,
+    costLabel: `$${costUsd.toFixed(2)}`,
+  };
+}
 
 type RightTab = "inspect" | "validate" | "exports" | "source";
 
@@ -55,7 +137,9 @@ export function EngineeringPropertiesPanel({
   const [downloadError, setDownloadError] = useState<string | null>(null);
   const [copiedSource, setCopiedSource] = useState(false);
   const [exportScope, setExportScope] = useState<"assembly" | "selected">("assembly");
+  const [slidersDirty, setSlidersDirty] = useState(false);
 
+  const studioMode = useWorkspaceStore((s) => s.studioMode);
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
   const selectedKey = useWorkspaceStore((s) => s.selectedComponentKey);
@@ -73,11 +157,19 @@ export function EngineeringPropertiesPanel({
   const toggleIsolateComponent = useWorkspaceStore((s) => s.toggleIsolateComponent);
   const renameComponent = useWorkspaceStore((s) => s.renameComponent);
   const updateComponentMaterial = useWorkspaceStore((s) => s.updateComponentMaterial);
+  const updateComponentAppearance = useWorkspaceStore((s) => s.updateComponentAppearance);
+  const updateScriptParameter = useWorkspaceStore((s) => s.updateScriptParameter);
   const updateComponentTransform = useWorkspaceStore((s) => s.updateComponentTransform);
   const updateComponentOpNumber = useWorkspaceStore((s) => s.updateComponentOpNumber);
   const duplicateComponent = useWorkspaceStore((s) => s.duplicateComponent);
   const deleteComponent = useWorkspaceStore((s) => s.deleteComponent);
   const restoreVersionSnapshot = useWorkspaceStore((s) => s.restoreVersionSnapshot);
+
+  const scriptParams = useMemo(() => parseScriptParameters(cadqueryScript), [cadqueryScript]);
+  const printEstimate = useMemo(
+    () => estimateFdmPrint(estimatedVolumeCm3, estimatedMassG),
+    [estimatedVolumeCm3, estimatedMassG]
+  );
 
   const selectedComp = cadIr?.components.find(
     (c) => c.component_key === selectedKey
@@ -140,7 +232,7 @@ export function EngineeringPropertiesPanel({
           }`}
         >
           <Layers className="w-3 h-3" />
-          <span>PARTS</span>
+          <span>{studioMode === "creator" ? "CUSTOMIZE" : "PARTS"}</span>
         </button>
         <button
           type="button"
@@ -152,7 +244,7 @@ export function EngineeringPropertiesPanel({
           }`}
         >
           <ShieldCheck className="w-3 h-3" />
-          <span>DFM</span>
+          <span>{studioMode === "creator" ? "CHECK" : "DFM"}</span>
         </button>
         <button
           type="button"
@@ -164,7 +256,7 @@ export function EngineeringPropertiesPanel({
           }`}
         >
           <Download className="w-3 h-3" />
-          <span>EXPORT</span>
+          <span>{studioMode === "creator" ? "GET 3D" : "EXPORT"}</span>
         </button>
         <button
           type="button"
@@ -176,7 +268,7 @@ export function EngineeringPropertiesPanel({
           }`}
         >
           <Code2 className="w-3 h-3" />
-          <span>.PY</span>
+          <span>{studioMode === "creator" ? "CODE" : ".PY"}</span>
         </button>
       </div>
 
@@ -187,48 +279,122 @@ export function EngineeringPropertiesPanel({
         {/* ============================================================== */}
         {tab === "inspect" && (
           <>
-            {/* Assembly Overview Metrics */}
+            {/* Assembly Overview Metrics + Print Time & Cost Estimator */}
             <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2">
               <div className="text-[10px] font-tech text-[var(--text-muted)] uppercase tracking-wider">
-                ASSEMBLY TELEMETRY
+                {studioMode === "creator" ? "SIZE & 3D PRINT ESTIMATE" : "ASSEMBLY TELEMETRY"}
               </div>
               {cadIr ? (
-                <div className="grid grid-cols-2 gap-2 font-tech text-xs">
-                  <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                    <div className="text-[10px] text-[var(--text-muted)]">ENVELOPE (MM)</div>
-                    <div className="font-semibold mt-0.5">
-                      {boundingBoxMm
-                        ? `${boundingBoxMm.x.toFixed(0)}×${boundingBoxMm.y.toFixed(0)}×${boundingBoxMm.z.toFixed(0)}`
-                        : "Pending build"}
+                <>
+                  <div className="grid grid-cols-2 gap-2 font-tech text-xs">
+                    <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                      <div className="text-[10px] text-[var(--text-muted)]">SIZE (MM)</div>
+                      <div className="font-semibold mt-0.5">
+                        {boundingBoxMm
+                          ? `${boundingBoxMm.x.toFixed(0)}×${boundingBoxMm.y.toFixed(0)}×${boundingBoxMm.z.toFixed(0)}`
+                          : "Pending build"}
+                      </div>
                     </div>
-                  </div>
-                  <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                    <div className="text-[10px] text-[var(--text-muted)]">EST. MASS</div>
-                    <div className="font-semibold mt-0.5">
-                      {estimatedMassG !== null ? `${estimatedMassG.toFixed(1)} g` : "Pending build"}
+                    <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                      <div className="text-[10px] text-[var(--text-muted)]">SOLID MASS</div>
+                      <div className="font-semibold mt-0.5">
+                        {estimatedMassG !== null ? `${estimatedMassG.toFixed(0)} g` : "Pending build"}
+                      </div>
                     </div>
+                    {printEstimate ? (
+                      <>
+                        <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                          <div className="text-[10px] text-[var(--text-muted)] flex items-center gap-1">
+                            <Clock className="w-3 h-3 text-[#FF7139]" />
+                            <span>EST. PRINT</span>
+                          </div>
+                          <div className="font-semibold mt-0.5">{printEstimate.timeLabel}</div>
+                        </div>
+                        <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                          <div className="text-[10px] text-[var(--text-muted)]">EST. FILAMENT</div>
+                          <div className="font-semibold mt-0.5">
+                            {printEstimate.costLabel} ({printEstimate.effectiveMassG}g)
+                          </div>
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                          <div className="text-[10px] text-[var(--text-muted)]">VOLUME</div>
+                          <div className="font-semibold mt-0.5">
+                            {estimatedVolumeCm3 !== null
+                              ? `${estimatedVolumeCm3.toFixed(1)} cm³`
+                              : "Pending build"}
+                          </div>
+                        </div>
+                        <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
+                          <div className="text-[10px] text-[var(--text-muted)]">PROCESS</div>
+                          <div className="font-semibold uppercase mt-0.5">
+                            {cadIr.manufacturing_process}
+                          </div>
+                        </div>
+                      </>
+                    )}
                   </div>
-                  <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                    <div className="text-[10px] text-[var(--text-muted)]">VOLUME</div>
-                    <div className="font-semibold mt-0.5">
-                      {estimatedVolumeCm3 !== null
-                        ? `${estimatedVolumeCm3.toFixed(1)} cm³`
-                        : "Pending build"}
+                  {printEstimate && (
+                    <div className="text-[10px] text-[var(--text-muted)] leading-snug">
+                      Print estimate assumes 20% infill FDM (~$22/kg filament) from real B-Rep volume.
                     </div>
-                  </div>
-                  <div className="p-2 border border-[var(--border-subtle)] bg-[var(--bg-surface)]">
-                    <div className="text-[10px] text-[var(--text-muted)]">PROCESS</div>
-                    <div className="font-semibold uppercase mt-0.5">
-                      {cadIr.manufacturing_process}
-                    </div>
-                  </div>
-                </div>
+                  )}
+                </>
               ) : (
                 <p className="text-xs text-[var(--text-muted)]">
-                  No CAD assembly loaded yet. Describe a product on the left to begin.
+                  No 3D design loaded yet. Pick a starter idea or describe what you want to create on the left.
                 </p>
               )}
             </div>
+
+            {/* Live Engine v3 Interactive Parameter Sliders (Resize Anything Without Code!) */}
+            {scriptParams.length > 0 && (
+              <div className="border border-[var(--border-strong)] bg-[var(--bg-canvas)] p-3 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-[10px] font-tech font-semibold text-[#FF7139]">
+                    <SlidersHorizontal className="w-3 h-3" />
+                    <span>LIVE SIZE &amp; SHAPE SLIDERS</span>
+                  </span>
+                  <span className="text-[10px] font-tech text-[var(--text-muted)]">
+                    {scriptParams.length} PARAMS
+                  </span>
+                </div>
+                <div className="space-y-2 max-h-[240px] overflow-y-auto pr-1">
+                  {scriptParams.map((p) => (
+                    <div key={p.name} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px] font-tech">
+                        <span className="text-[var(--text-secondary)] truncate">{p.label}</span>
+                        <span className="font-semibold text-[var(--text-primary)]">{p.value}</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={p.min}
+                        max={p.max}
+                        step={p.step}
+                        value={p.value}
+                        onChange={(e) => {
+                          updateScriptParameter(p.name, parseFloat(e.target.value));
+                          setSlidersDirty(true);
+                        }}
+                        className="w-full accent-[#FF7139] cursor-pointer"
+                      />
+                    </div>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    setSlidersDirty(false);
+                    await onRunCadBuild();
+                  }}
+                  className="w-full py-2 text-xs font-semibold bg-[#FF7139] text-[#171A1F] hover:bg-[#E85E27] cursor-pointer"
+                >
+                  {slidersDirty ? "Apply Slider Changes & Rebuild 3D" : "Rebuild 3D Model"}
+                </button>
+              </div>
+            )}
 
             {/* Component Hierarchy Tree */}
             {cadIr && (
@@ -324,6 +490,40 @@ export function EngineeringPropertiesPanel({
                     }
                     className="w-full px-2.5 py-1.5 text-xs border border-[var(--border-subtle)] bg-[var(--bg-surface)]"
                   />
+                </div>
+
+                {/* One-Click Color & Finish Swatches */}
+                <div className="space-y-1.5">
+                  <label className="flex items-center gap-1 text-[10px] font-tech text-[var(--text-muted)]">
+                    <Paintbrush className="w-3 h-3 text-[#FF7139]" />
+                    <span>FINISH &amp; COLOR SWATCHES</span>
+                  </label>
+                  <div className="flex flex-wrap gap-1.5">
+                    {QUICK_FINISH_SWATCHES.map((sw) => {
+                      const active =
+                        selectedComp.color_hex.toLowerCase() === sw.color.toLowerCase();
+                      return (
+                        <button
+                          key={sw.label}
+                          type="button"
+                          title={sw.label}
+                          onClick={() =>
+                            updateComponentAppearance(
+                              selectedComp.component_key,
+                              sw.color,
+                              sw.material
+                            )
+                          }
+                          className="w-6 h-6 border transition-transform hover:scale-110 cursor-pointer"
+                          style={{
+                            backgroundColor: sw.color,
+                            borderColor: active ? "#FF7139" : "var(--border-strong)",
+                            borderWidth: active ? "2px" : "1px",
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
                 </div>
 
                 {/* Material Assignment */}

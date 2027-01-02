@@ -926,6 +926,18 @@ Vehicles, Automotive & Sculpted Assemblies (+X = front, -X = rear, Y = left/righ
 - \`ff.bucket_seat(width=20.0, depth=23.0, height=24.0)\` -> bolstered racing seat with headrest (base at Z=0, faces +X; place twin seats at \`Y = ±15\`)
 - \`ff.dashboard_console(width=58.0, depth=16.0, height=11.0)\` -> contoured dashboard with gauge binnacle & center display (base at Z=0)
 - \`ff.steering_wheel(radius=7.5, col_len=12.0, tilt_deg=22.0)\` -> 3-spoke sport steering wheel + tilted column (translate to driver seat Y, e.g. \`(dash_x - 8, +15.0, dash_z + 8)\`)
+- \`ff.car_accent_kit(width=78.0, nose_x=91.0, tail_x=-95.0, front_z=17.5, rear_z=25.0, exhaust_z=9.5)\` -> returns \`(headlights_wp, taillight_bar_wp, quad_exhaust_wp)\` in global car coordinates!
+
+Everyday, Home, Desk, Gaming & Creative Objects (make designs joyful for everyone!):
+- \`ff.fluted_planter(outer_r=48.0, height=96.0, wall=4.2, ribs=18, drainage_hole=True)\` -> architectural ribbed ceramic-style planter/vase (base at Z=0)
+- \`ff.ergonomic_mug(outer_r=41.0, height=94.0, wall=4.2, handle_reach=28.0)\` -> chamfered coffee mug/tumbler with smooth 3D spline-swept handle
+- \`ff.headset_stand(base_r=58.0, height=225.0, cradle_w=54.0)\` -> weighted circular base + sweeping curved spine + headphone headband cradle
+- \`ff.phone_dock(width=82.0, depth=92.0, angle_deg=65.0, wall=5.0, cable_slot=True)\` -> weighted angled desk smartphone/tablet stand with charging cable channel
+- \`ff.smart_speaker(radius=52.0, height=128.0, grille_rings=8)\` -> returns \`(body_wp, top_control_cap_wp)\` tapered speaker with acoustic grooves & top touch ring
+- \`ff.drone_frame(arm_span=168.0, body_w=44.0, body_l=76.0, arm_w=10.0, thickness=5.0)\` -> X-frame quadcopter chassis with motor cups and prop guards
+- \`ff.drone_propeller(radius=30.0, blades=3, hub_r=4.5)\` -> pitched multi-blade quadcopter rotor (translate 4 copies to \`(±arm_span*0.36, ±arm_span*0.36, thickness + 8.5)\`)
+- \`ff.threaded_jar(radius=40.0, height=80.0, wall=3.4, lid_height=16.0)\` -> returns \`(jar_wp, lid_wp)\` storage jar with fluted grip lid
+- \`ff.spur_gear(pitch_r=26.0, teeth=18, thickness=8.0, bore_r=5.0)\` -> toothed mechanical spur gear with shaft bore and lightening holes
 
 ENGINEERING QUALITY RULES:
 1. Every part MUST physically connect to the main chassis/base/body (zero floating parts! Overlap mating seams by 0.5–1.5 mm where parts join, e.g., wing pylons seated into rear deck, seats seated on floor pan, axles connecting wheels to chassis).
