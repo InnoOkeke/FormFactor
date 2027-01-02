@@ -450,7 +450,7 @@ function DynamicInteractivePart({
         const pulseMul = activeLight.pulse
           ? 0.55 + 0.45 * Math.sin(state.clock.elapsedTime * 7)
           : 1.0;
-        matRef.current.emissiveIntensity = (1.1 + level * 2.4) * pulseMul;
+        matRef.current.emissiveIntensity = (2.2 + level * 4.2) * pulseMul;
       } else {
         matRef.current.emissiveIntensity = isHovered && !isSelected ? 0.35 : 0;
       }
@@ -739,22 +739,39 @@ function RealGlbAssembly({
   return (
     <group ref={rootGroupRef}>
       {activeLightBeams.map((beam) => (
-        <group key={beam.id} position={beam.pos}>
+        <group key={beam.id}>
+          {/* Strong warm additive bulb positioned just below the diffuser so the fixture never blocks its own beam */}
           <pointLight
+            position={[beam.pos[0], Math.max(0.18, beam.pos[1] - 0.12), beam.pos[2]]}
             color={beam.color}
-            intensity={(beam.dimmable ? 3.8 : 2.6) * beam.level}
-            distance={6.5}
-            decay={2}
+            intensity={(beam.dimmable ? 9.5 : 4.2) * beam.level}
+            distance={9}
+            decay={1}
           />
           {beam.dimmable && (
-            <spotLight
-              color={beam.color}
-              intensity={6.2 * beam.level}
-              angle={0.85}
-              penumbra={0.65}
-              distance={8}
-              position={[0, 0.03, 0]}
-            />
+            <>
+              {/* Warm down-pool illumination directly on the desk surface beneath the lamp */}
+              <pointLight
+                position={[beam.pos[0], 0.35, beam.pos[2]]}
+                color={beam.color}
+                intensity={5.5 * beam.level}
+                distance={5.5}
+                decay={1.2}
+              />
+              <mesh
+                rotation={[-Math.PI / 2, 0, 0]}
+                position={[beam.pos[0], 0.008, beam.pos[2]]}
+              >
+                <circleGeometry args={[1.25 + beam.level * 0.65, 40]} />
+                <meshBasicMaterial
+                  color={beam.color}
+                  transparent
+                  opacity={0.18 * beam.level}
+                  blending={THREE.AdditiveBlending}
+                  depthWrite={false}
+                />
+              </mesh>
+            </>
           )}
         </group>
       ))}
@@ -1140,15 +1157,6 @@ export function CadViewport() {
     [activeInteractions]
   );
 
-  // Only dim ambient light slightly when a dimmable lamp beam is actively ON in dark mode
-  const hasActiveDimmableLamp = useMemo(
-    () =>
-      activeInteractions.some(
-        (ix) => ix.type === "light" && ix.dimmable && (boolState[ix.id] ?? ix.default_on)
-      ),
-    [activeInteractions, boolState]
-  );
-
   // Register WASD / Arrow driving ONLY when this exact object actually has a `drive` interaction!
   useEffect(() => {
     if (!driveInteraction) return;
@@ -1348,12 +1356,12 @@ export function CadViewport() {
               args={[
                 "#FFFBEF",
                 isDark ? "#2A3342" : "#D7E2FF",
-                hasActiveDimmableLamp && isDark ? 0.28 : isDark ? 0.55 : 0.72,
+                isDark ? 0.52 : 0.72,
               ]}
             />
             <directionalLight
               position={[-5.5, 10, 6]}
-              intensity={hasActiveDimmableLamp && isDark ? 0.85 : 1.75}
+              intensity={1.65}
               color="#FFF0D8"
               castShadow
               shadow-mapSize-width={2048}
