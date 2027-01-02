@@ -87,7 +87,10 @@ async function callDeepSeekText(options: {
   }
 
   let parsed: {
-    choices?: Array<{ message?: { content?: string | null } }>;
+    choices?: Array<{
+      finish_reason?: string | null;
+      message?: { content?: string | null };
+    }>;
   };
   try {
     parsed = JSON.parse(rawBody);
@@ -95,9 +98,15 @@ async function callDeepSeekText(options: {
     throw new Error("DeepSeek API returned non-JSON response body.");
   }
 
-  const content = parsed.choices?.[0]?.message?.content;
+  const choice = parsed.choices?.[0];
+  const content = choice?.message?.content;
   if (!content || typeof content !== "string") {
     throw new Error("DeepSeek API returned an empty message.");
+  }
+  if (choice?.finish_reason === "length") {
+    throw new Error(
+      "AI output hit the 8192-token limit before finishing JSON. Keep the assembly concise (<= 14 components) and output compact minified JSON."
+    );
   }
 
   return { text: content, modelId: `deepseek:${ds.model}` };
@@ -651,7 +660,8 @@ COORDINATE SYSTEM & GEOMETRY CRAFT RULES:
 - Subsequent operations may modify the component: "union_box", "union_cylinder", "cut_box", "cut_cylinder", "shell", "fillet", "chamfer".
 - Keep fillet radius_mm conservative (<= 20% of smallest wall/feature thickness, typically 1.0–4.0 mm) and shell thickness_mm >= 1.6 mm for FDM (or >= 1.0 mm for SLA) so OpenCascade B-Rep operations succeed reliably.
 - Allowed material_code values: ${ALLOWED_MATERIAL_CODES.join(", ")}.
-- Provide meaningful editable "parameters" at both product and component levels with realistic min, max, step, and unit ("mm" | "deg" | "count").
+- Provide meaningful editable "parameters" at both product and component levels with realistic min, max, step, and unit ("mm" | "deg" | "count"). Keep per-component parameters concise (1–2 key parameters per part, omit verbose parameter descriptions) and keep complex assemblies focused (<= 14 components, 4–6 sections with 6–8 points per loft) so the entire JSON fits well within output token limits.
+- CRITICAL OUTPUT FORMAT: Output COMPACT single-line minified JSON (NO pretty-print indentation, NO blank lines, NO markdown fences, NO prose) conforming strictly to CadIrDocumentSchema!
 
 REQUIRED TOP-LEVEL CadIrDocument JSON SHAPE:
 {
@@ -703,7 +713,7 @@ ALLOWED OPERATIONS SCHEMA:
 - {"op":"fillet","radius_mm":number,"selector":"all"|"vertical"|"top"|"bottom"}
 - {"op":"chamfer","distance_mm":number,"selector":"all"|"vertical"|"top"|"bottom"}
 
-Output ONLY a single valid JSON object conforming strictly to CadIrDocumentSchema. No markdown fences or prose.`;
+Output ONLY a single compact minified JSON object conforming strictly to CadIrDocumentSchema. No indentation, no newlines, no markdown fences, no prose.`;
 
 /**
  * Stage 3 & 4: Generate a validated parametric CAD IR plan from approved specifications.
