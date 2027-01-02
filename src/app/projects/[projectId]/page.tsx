@@ -17,6 +17,7 @@ import { AiAssistantPanel } from "@/components/workspace/AiAssistantPanel";
 import { CadViewport } from "@/components/workspace/CadViewport";
 import { EngineeringPropertiesPanel } from "@/components/workspace/EngineeringPropertiesPanel";
 import { getBackendClient, isBackendConfigured } from "@/lib/amplify-client";
+import { postStreamingJson } from "@/lib/client-stream";
 import type { ProjectRecord } from "@/lib/database.types";
 import { useWorkspaceStore } from "@/store/workspace-store";
 
@@ -618,20 +619,6 @@ export default function ProjectWorkspacePage() {
         }
       }
 
-      const safeReadJson = async (res: Response) => {
-        const text = await res.text();
-        try {
-          return JSON.parse(text) as Record<string, unknown>;
-        } catch {
-          if (res.status === 504 || res.status === 502 || text.toLowerCase().includes("gateway timeout")) {
-            throw new Error(
-              "The cloud geometry worker took longer than the gateway window. Please click Build B-Rep Solids again (the worker container is now warm and will finish in ~5–10s)."
-            );
-          }
-          throw new Error(`Unexpected server response (HTTP ${res.status}): ${text.slice(0, 160)}`);
-        }
-      };
-
       try {
         let currentIr = targetIr;
         const maxCorrectionPasses = 2;
@@ -641,21 +628,17 @@ export default function ProjectWorkspacePage() {
         for (let attempt = 0; attempt <= maxCorrectionPasses; attempt++) {
           setJobStatus(attempt === 0 ? "generating" : "validating", null);
 
-          // Single-pass fast CAD worker call (5-10s) so each HTTP request stays safely under the ~29s gateway limit
-          const res = await fetch("/api/cad/generate", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              cadIr: currentIr,
-              designId: resolvedDesignId ?? undefined,
-              versionNumber: activeVersionNumber,
-              stlTolerance,
-              includeDxf,
-              enableAutoCorrection: false,
-              maxCorrectionAttempts: 0,
-            }),
+          // Heartbeat-streamed CAD worker call so CloudFront never times out on complex assemblies
+          const res = await postStreamingJson("/api/cad/generate", {
+            cadIr: currentIr,
+            designId: resolvedDesignId ?? undefined,
+            versionNumber: activeVersionNumber,
+            stlTolerance,
+            includeDxf,
+            enableAutoCorrection: false,
+            maxCorrectionAttempts: 0,
           });
-          const data = await safeReadJson(res);
+          const data = res.data;
 
           const validationReport = (data.validationReport ?? null) as ReturnType<
             typeof useWorkspaceStore.getState
@@ -684,28 +667,24 @@ export default function ProjectWorkspacePage() {
             throw new Error(errMessage);
           }
 
-          // Run discrete fast AI geometry repair call (~6s) via /api/ai/plan mode="correct"
+          // Run discrete heartbeat-streamed AI geometry repair call via /api/ai/plan mode="correct"
           setJobStatus("correcting", null);
           addMessage({
             role: "assistant",
             content: `DFM / geometry check flagged an issue (${errMessage.slice(0, 140)}). Running AI geometry repair (attempt ${attempt + 1}/${maxCorrectionPasses})…`,
           });
 
-          const repairRes = await fetch("/api/ai/plan", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-              mode: "correct",
-              currentCadIr: currentIr,
-              validationReport,
-              cadEngineError: !res.ok ? errMessage : null,
-              builtComponents: Array.isArray(data.components)
-                ? data.components
-                : useWorkspaceStore.getState().builtComponents,
-              attemptNumber: attempt + 1,
-            }),
+          const repairRes = await postStreamingJson("/api/ai/plan", {
+            mode: "correct",
+            currentCadIr: currentIr,
+            validationReport,
+            cadEngineError: !res.ok ? errMessage : null,
+            builtComponents: Array.isArray(data.components)
+              ? data.components
+              : useWorkspaceStore.getState().builtComponents,
+            attemptNumber: attempt + 1,
           });
-          const repairData = await safeReadJson(repairRes);
+          const repairData = repairRes.data;
           if (!repairRes.ok || !repairData.cadIr) {
             if (res.ok && data.cadIr) {
               finalData = data;

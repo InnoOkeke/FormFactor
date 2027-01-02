@@ -13,10 +13,11 @@ import {
   guardApiRequest,
   logStructuredEvent,
 } from "@/lib/security/api-guard";
+import { respondJsonOrNdjson } from "@/lib/streaming-json";
 
-// Keep safely below CloudFront / Amplify SSR's ~29-second origin gateway timeout.
-const OVERALL_REQUEST_BUDGET_MS = 23_000;
-const MIN_RETRY_HEADROOM_MS = 12_000;
+// With NDJSON heartbeat streaming active, Amplify Gen 3 allows up to 60s SSR compute.
+const OVERALL_REQUEST_BUDGET_MS = 48_000;
+const MIN_RETRY_HEADROOM_MS = 14_000;
 
 const GenerateCadRequestSchema = z.object({
   cadIr: CadIrDocumentSchema,
@@ -205,148 +206,158 @@ export async function POST(request: Request) {
       );
     }
 
-    let currentIr: CadIrDocument = parsed.data.cadIr;
-    const maxRetries = parsed.data.enableAutoCorrection
-      ? parsed.data.maxCorrectionAttempts
-      : 0;
-    const correctionHistory: Array<{
-      attempt: number;
-      reason: string;
-      modelId: string;
-    }> = [];
-
-    let workerResult: WorkerResponse | null = null;
-    let budgetTruncated = false;
-
-    for (let attempt = 0; attempt <= maxRetries; attempt++) {
-      const remainingMs = OVERALL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-      if (remainingMs < 6_000) {
-        budgetTruncated = true;
-        break;
-      }
-
+    return respondJsonOrNdjson(request, guard.headers, async () => {
       try {
-        workerResult = await invokeCadWorker(
-          {
-            cad_ir: currentIr,
-            owner_id: guard.userId,
-            design_id: parsed.data.designId ?? null,
-            version_number: parsed.data.versionNumber,
-            stl_tolerance: parsed.data.stlTolerance,
-            include_dxf: parsed.data.includeDxf,
-            s3_bucket: process.env.BUCKET_NAME ?? null,
-            s3_region:
-              process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
-            inline_preview: !process.env.BUCKET_NAME,
-          },
-          Math.min(21_000, remainingMs - 1_000)
-        );
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        if (msg.startsWith("CAD_WORKER_UNCONFIGURED")) {
-          return NextResponse.json(
-            {
-              error: msg,
-              code: "CAD_WORKER_UNCONFIGURED",
+        let currentIr: CadIrDocument = parsed.data.cadIr;
+        const maxRetries = parsed.data.enableAutoCorrection
+          ? parsed.data.maxCorrectionAttempts
+          : 0;
+        const correctionHistory: Array<{
+          attempt: number;
+          reason: string;
+          modelId: string;
+        }> = [];
+
+        let workerResult: WorkerResponse | null = null;
+        let budgetTruncated = false;
+
+        for (let attempt = 0; attempt <= maxRetries; attempt++) {
+          const remainingMs = OVERALL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
+          if (remainingMs < 6_000) {
+            budgetTruncated = true;
+            break;
+          }
+
+          try {
+            workerResult = await invokeCadWorker(
+              {
+                cad_ir: currentIr,
+                owner_id: guard.userId,
+                design_id: parsed.data.designId ?? null,
+                version_number: parsed.data.versionNumber,
+                stl_tolerance: parsed.data.stlTolerance,
+                include_dxf: parsed.data.includeDxf,
+                s3_bucket: process.env.BUCKET_NAME ?? null,
+                s3_region:
+                  process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
+                inline_preview: !process.env.BUCKET_NAME,
+              },
+              Math.min(42_000, remainingMs - 1_000)
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.startsWith("CAD_WORKER_UNCONFIGURED")) {
+              return {
+                status: 503,
+                body: {
+                  error: msg,
+                  code: "CAD_WORKER_UNCONFIGURED",
+                  requestId: guard.requestId,
+                },
+              };
+            }
+            throw err;
+          }
+
+          const reportParsed = workerResult.validation_report
+            ? ValidationReportPayloadSchema.safeParse(workerResult.validation_report)
+            : null;
+          const report = reportParsed?.success ? reportParsed.data : null;
+
+          const needsCorrection =
+            !workerResult.ok || (report && report.overall_status === "failed");
+
+          if (!needsCorrection || attempt === maxRetries) {
+            break;
+          }
+
+          const remainingBeforeCorrect =
+            OVERALL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
+          if (remainingBeforeCorrect < MIN_RETRY_HEADROOM_MS) {
+            budgetTruncated = true;
+            break;
+          }
+
+          const correction = await correctCadIrFromValidation({
+            currentCadIr: currentIr,
+            validationReport: report,
+            cadEngineError: workerResult.error ?? null,
+            attemptNumber: attempt + 1,
+          });
+          correctionHistory.push({
+            attempt: attempt + 1,
+            reason: workerResult.error || report?.summary || "Validation failure",
+            modelId: correction.modelId,
+          });
+          currentIr = correction.cadIr;
+        }
+
+        if (!workerResult || !workerResult.ok) {
+          logStructuredEvent("warn", "cad.generate.failed_geometry", {
+            requestId: guard.requestId,
+            userId: guard.userId,
+            durationMs: Date.now() - startedAt,
+            attempts: correctionHistory.length + 1,
+            budgetTruncated,
+          });
+          return {
+            status: 422,
+            body: {
+              error: workerResult?.error || "CAD geometry construction failed.",
+              cadIr: currentIr,
+              correctionHistory,
+              budgetTruncated,
               requestId: guard.requestId,
             },
-            { status: 503, headers: guard.headers }
-          );
+          };
         }
-        throw err;
-      }
 
-      const reportParsed = workerResult.validation_report
-        ? ValidationReportPayloadSchema.safeParse(workerResult.validation_report)
-        : null;
-      const report = reportParsed?.success ? reportParsed.data : null;
-
-      const needsCorrection =
-        !workerResult.ok || (report && report.overall_status === "failed");
-
-      if (!needsCorrection || attempt === maxRetries) {
-        break;
-      }
-
-      // Check remaining SSR compute budget before invoking Bedrock self-correction
-      const remainingBeforeCorrect =
-        OVERALL_REQUEST_BUDGET_MS - (Date.now() - startedAt);
-      if (remainingBeforeCorrect < MIN_RETRY_HEADROOM_MS) {
-        budgetTruncated = true;
-        break;
-      }
-
-      const correction = await correctCadIrFromValidation({
-        currentCadIr: currentIr,
-        validationReport: report,
-        cadEngineError: workerResult.error ?? null,
-        attemptNumber: attempt + 1,
-      });
-      correctionHistory.push({
-        attempt: attempt + 1,
-        reason: workerResult.error || report?.summary || "Validation failure",
-        modelId: correction.modelId,
-      });
-      currentIr = correction.cadIr;
-    }
-
-    if (!workerResult || !workerResult.ok) {
-      logStructuredEvent("warn", "cad.generate.failed_geometry", {
-        requestId: guard.requestId,
-        userId: guard.userId,
-        durationMs: Date.now() - startedAt,
-        attempts: correctionHistory.length + 1,
-        budgetTruncated,
-      });
-      return NextResponse.json(
-        {
-          error: workerResult?.error || "CAD geometry construction failed.",
-          cadIr: currentIr,
-          correctionHistory,
-          budgetTruncated,
+        logStructuredEvent("info", "cad.generate.succeeded", {
           requestId: guard.requestId,
-        },
-        { status: 422, headers: guard.headers }
-      );
-    }
+          userId: guard.userId,
+          durationMs: Date.now() - startedAt,
+          files: workerResult.files?.length ?? 0,
+          stepVerified: Boolean(workerResult.step_roundtrip_verified),
+          correctionAttempts: correctionHistory.length,
+        });
 
-    logStructuredEvent("info", "cad.generate.succeeded", {
-      requestId: guard.requestId,
-      userId: guard.userId,
-      durationMs: Date.now() - startedAt,
-      files: workerResult.files?.length ?? 0,
-      stepVerified: Boolean(workerResult.step_roundtrip_verified),
-      correctionAttempts: correctionHistory.length,
+        return {
+          status: 200,
+          body: {
+            cadIr: currentIr,
+            boundingBoxMm: workerResult.bounding_box_mm,
+            estimatedVolumeCm3: workerResult.estimated_volume_cm3,
+            estimatedMassG: workerResult.estimated_mass_g,
+            stepRoundtripVerified: workerResult.step_roundtrip_verified,
+            components: workerResult.components ?? [],
+            validationReport: workerResult.validation_report ?? null,
+            files: workerResult.files ?? [],
+            correctionHistory,
+            budgetTruncated,
+            requestId: guard.requestId,
+          },
+        };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "CAD generation failed unexpectedly.";
+        logStructuredEvent("error", "cad.generate.error", {
+          requestId: guard.requestId,
+          userId: guard.userId,
+          durationMs: Date.now() - startedAt,
+          error: message,
+        });
+        return {
+          status: 500,
+          body: { error: message, requestId: guard.requestId },
+        };
+      }
     });
-
-    return NextResponse.json(
-      {
-        cadIr: currentIr,
-        boundingBoxMm: workerResult.bounding_box_mm,
-        estimatedVolumeCm3: workerResult.estimated_volume_cm3,
-        estimatedMassG: workerResult.estimated_mass_g,
-        stepRoundtripVerified: workerResult.step_roundtrip_verified,
-        components: workerResult.components ?? [],
-        validationReport: workerResult.validation_report ?? null,
-        files: workerResult.files ?? [],
-        correctionHistory,
-        budgetTruncated,
-        requestId: guard.requestId,
-      },
-      { headers: guard.headers }
-    );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "CAD generation failed unexpectedly.";
-    logStructuredEvent("error", "cad.generate.error", {
-      requestId: guard.requestId,
-      userId: guard.userId,
-      durationMs: Date.now() - startedAt,
-      error: message,
-    });
+      err instanceof Error ? err.message : "Invalid JSON request body.";
     return NextResponse.json(
       { error: message, requestId: guard.requestId },
-      { status: 500, headers: guard.headers }
+      { status: 400, headers: guard.headers }
     );
   }
 }

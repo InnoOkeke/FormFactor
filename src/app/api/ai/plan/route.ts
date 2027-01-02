@@ -14,6 +14,7 @@ import {
   guardApiRequest,
   logStructuredEvent,
 } from "@/lib/security/api-guard";
+import { respondJsonOrNdjson } from "@/lib/streaming-json";
 
 const SpatialComponentSchema = z.object({
   stable_component_key: z.string(),
@@ -70,54 +71,65 @@ export async function POST(request: Request) {
       );
     }
 
-    const result =
-      parsed.data.mode === "generate"
-        ? await generateCadPlan({
-            specification: parsed.data.specification,
-            approvedAssumptions: parsed.data.approvedAssumptions,
-            userAnswers: parsed.data.userAnswers,
-            profileCode: parsed.data.profileCode,
-          })
-        : parsed.data.mode === "modify"
-          ? await modifyCadIr({
-              currentCadIr: parsed.data.currentCadIr,
-              instruction: parsed.data.instruction,
-              selectedComponentKey: parsed.data.selectedComponentKey,
-              builtComponents: parsed.data.builtComponents,
-            })
-          : await correctCadIrFromValidation({
-              currentCadIr: parsed.data.currentCadIr,
-              validationReport: parsed.data.validationReport ?? null,
-              cadEngineError: parsed.data.cadEngineError ?? null,
-              builtComponents: parsed.data.builtComponents,
-              attemptNumber: parsed.data.attemptNumber,
-            });
+    return respondJsonOrNdjson(request, guard.headers, async () => {
+      try {
+        const result =
+          parsed.data.mode === "generate"
+            ? await generateCadPlan({
+                specification: parsed.data.specification,
+                approvedAssumptions: parsed.data.approvedAssumptions,
+                userAnswers: parsed.data.userAnswers,
+                profileCode: parsed.data.profileCode,
+              })
+            : parsed.data.mode === "modify"
+              ? await modifyCadIr({
+                  currentCadIr: parsed.data.currentCadIr,
+                  instruction: parsed.data.instruction,
+                  selectedComponentKey: parsed.data.selectedComponentKey,
+                  builtComponents: parsed.data.builtComponents,
+                })
+              : await correctCadIrFromValidation({
+                  currentCadIr: parsed.data.currentCadIr,
+                  validationReport: parsed.data.validationReport ?? null,
+                  cadEngineError: parsed.data.cadEngineError ?? null,
+                  builtComponents: parsed.data.builtComponents,
+                  attemptNumber: parsed.data.attemptNumber,
+                });
 
-    logStructuredEvent("info", "ai.plan.succeeded", {
-      requestId: guard.requestId,
-      userId: guard.userId,
-      mode: parsed.data.mode,
-      modelId: result.modelId,
-      components: result.cadIr.components.length,
-      durationMs: Date.now() - startedAt,
+        logStructuredEvent("info", "ai.plan.succeeded", {
+          requestId: guard.requestId,
+          userId: guard.userId,
+          mode: parsed.data.mode,
+          modelId: result.modelId,
+          components: result.cadIr.components.length,
+          durationMs: Date.now() - startedAt,
+        });
+
+        return {
+          status: 200,
+          body: { ...result, requestId: guard.requestId },
+        };
+      } catch (err) {
+        const message =
+          err instanceof Error ? err.message : "Failed to generate CAD plan.";
+        logStructuredEvent("error", "ai.plan.failed", {
+          requestId: guard.requestId,
+          userId: guard.userId,
+          durationMs: Date.now() - startedAt,
+          error: message,
+        });
+        return {
+          status: 500,
+          body: { error: message, requestId: guard.requestId },
+        };
+      }
     });
-
-    return NextResponse.json(
-      { ...result, requestId: guard.requestId },
-      { headers: guard.headers }
-    );
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : "Failed to generate CAD plan.";
-    logStructuredEvent("error", "ai.plan.failed", {
-      requestId: guard.requestId,
-      userId: guard.userId,
-      durationMs: Date.now() - startedAt,
-      error: message,
-    });
+      err instanceof Error ? err.message : "Invalid JSON request body.";
     return NextResponse.json(
       { error: message, requestId: guard.requestId },
-      { status: 500, headers: guard.headers }
+      { status: 400, headers: guard.headers }
     );
   }
 }

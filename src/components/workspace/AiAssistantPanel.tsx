@@ -15,23 +15,10 @@ import {
   X,
 } from "lucide-react";
 import { MANUFACTURING_PROFILES } from "@/lib/materials-catalog";
+import { postStreamingJson } from "@/lib/client-stream";
 import type { ProductInterpretation } from "@/lib/cad-ir/schema";
 import type { ManufacturingProcess, UnitSystem } from "@/lib/database.types";
 import { useWorkspaceStore } from "@/store/workspace-store";
-
-async function safeReadJson(res: Response): Promise<Record<string, unknown>> {
-  const text = await res.text();
-  try {
-    return JSON.parse(text) as Record<string, unknown>;
-  } catch {
-    if (res.status === 504 || res.status === 502 || text.toLowerCase().includes("gateway timeout")) {
-      throw new Error(
-        "The request timed out at the cloud gateway. Please retry — the AI/CAD runtime is now warm."
-      );
-    }
-    throw new Error(`Unexpected server response (HTTP ${res.status}): ${text.slice(0, 160)}`);
-  }
-}
 
 interface AiAssistantPanelProps {
   projectId?: string;
@@ -250,18 +237,14 @@ export function AiAssistantPanel({
     if (cadIr) {
       setJobStatus("planning", null);
       try {
-        const res = await fetch("/api/ai/plan", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            mode: "modify",
-            currentCadIr: cadIr,
-            instruction: text,
-            selectedComponentKey,
-            builtComponents: useWorkspaceStore.getState().builtComponents,
-          }),
+        const res = await postStreamingJson("/api/ai/plan", {
+          mode: "modify",
+          currentCadIr: cadIr,
+          instruction: text,
+          selectedComponentKey,
+          builtComponents: useWorkspaceStore.getState().builtComponents,
         });
-        const data = await safeReadJson(res);
+        const data = res.data;
         if (!res.ok) {
           throw new Error(String(data.error || `Modification failed (HTTP ${res.status})`));
         }
@@ -293,21 +276,17 @@ export function AiAssistantPanel({
     setJobStatus("interpreting", null);
     try {
       const selectedProfile = MANUFACTURING_PROFILES.find((p) => p.code === profileCode);
-      const res = await fetch("/api/ai/interpret", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          description: text,
-          preferredUnits: units,
-          preferredProcess: selectedProfile?.process ?? projectProcess,
-          conversationHistory: messages
-            .filter((m) => m.role === "user" || m.role === "assistant")
-            .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
-          referenceImageBase64: refImageBase64 ?? undefined,
-          referenceImageMimeType: refImageMime ?? undefined,
-        }),
+      const res = await postStreamingJson("/api/ai/interpret", {
+        description: text,
+        preferredUnits: units,
+        preferredProcess: selectedProfile?.process ?? projectProcess,
+        conversationHistory: messages
+          .filter((m) => m.role === "user" || m.role === "assistant")
+          .map((m) => ({ role: m.role as "user" | "assistant", content: m.content })),
+        referenceImageBase64: refImageBase64 ?? undefined,
+        referenceImageMimeType: refImageMime ?? undefined,
       });
-      const data = await safeReadJson(res);
+      const data = res.data;
       if (!res.ok) {
         throw new Error(String(data.error || `Interpretation failed (HTTP ${res.status})`));
       }
@@ -358,18 +337,14 @@ export function AiAssistantPanel({
     if (!interpretation || isBusy) return;
     setJobStatus("planning", null);
     try {
-      const res = await fetch("/api/ai/plan", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          mode: "generate",
-          specification: interpretation,
-          approvedAssumptions,
-          userAnswers: clarificationAnswers,
-          profileCode,
-        }),
+      const res = await postStreamingJson("/api/ai/plan", {
+        mode: "generate",
+        specification: interpretation,
+        approvedAssumptions,
+        userAnswers: clarificationAnswers,
+        profileCode,
       });
-      const data = await safeReadJson(res);
+      const data = res.data;
       if (!res.ok) {
         throw new Error(String(data.error || `CAD planning failed (HTTP ${res.status})`));
       }
@@ -589,22 +564,18 @@ export function AiAssistantPanel({
                   const selectedProfile = MANUFACTURING_PROFILES.find(
                     (p) => p.code === profileCode
                   );
-                  const res = await fetch("/api/ai/interpret", {
-                    method: "POST",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({
-                      description: seedText,
-                      preferredUnits: units,
-                      preferredProcess: selectedProfile?.process ?? projectProcess,
-                      conversationHistory: messages
-                        .filter((m) => m.role === "user" || m.role === "assistant")
-                        .map((m) => ({
-                          role: m.role as "user" | "assistant",
-                          content: m.content,
-                        })),
-                    }),
+                  const res = await postStreamingJson("/api/ai/interpret", {
+                    description: seedText,
+                    preferredUnits: units,
+                    preferredProcess: selectedProfile?.process ?? projectProcess,
+                    conversationHistory: messages
+                      .filter((m) => m.role === "user" || m.role === "assistant")
+                      .map((m) => ({
+                        role: m.role as "user" | "assistant",
+                        content: m.content,
+                      })),
                   });
-                  const data = await safeReadJson(res);
+                  const data = res.data;
                   if (!res.ok) {
                     throw new Error(String(data.error || `Failed (HTTP ${res.status})`));
                   }

@@ -461,8 +461,8 @@ async function generateValidatedJson<T>(options: {
   let usedModelId = options.modelId;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt++) {
-    // Keep safely inside CloudFront's ~29s origin gateway timeout
-    if (attempt > 1 && Date.now() - startedAt > 16_000) {
+    // Keep safely inside Amplify Gen 3's 60s SSR compute ceiling (NDJSON heartbeat prevents 30s gateway timeout)
+    if (attempt > 1 && Date.now() - startedAt > 34_000) {
       break;
     }
     const response = await generateModelTextWithFallback({
