@@ -330,18 +330,24 @@ def _apply_operation(
         tool = _apply_rotation(tool, op.rotation_deg)
         if op.offset_mm != (0.0, 0.0, 0.0):
             tool = tool.translate(op.offset_mm)
-        result = part.cut(tool) if op.op == "cut_box" else part.union(tool)
-        if not _has_valid_solid(result):
-            raise ValueError(
-                f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
-                f"Adjust cut dimensions or offset_mm so it does not consume the entire part."
+        try:
+            result = part.cut(tool) if op.op == "cut_box" else part.union(tool)
+            if not _has_valid_solid(result):
+                warnings.append(
+                    f"Skipped '{op.op}' on '{component_key}': operation removed all solid volume."
+                )
+                return part
+            if op.op == "cut_box" and prev_solids == 1 and len(result.solids().vals()) > 1:
+                warnings.append(
+                    f"Skipped 'cut_box' on '{component_key}': cut would slice the solid into {len(result.solids().vals())} disconnected pieces."
+                )
+                return part
+            return result
+        except Exception as exc:
+            warnings.append(
+                f"Skipped '{op.op}' on '{component_key}' due to OpenCascade boolean failure: {exc}"
             )
-        if op.op == "cut_box" and prev_solids == 1 and len(result.solids().vals()) > 1:
-            raise ValueError(
-                f"Boolean 'cut_box' on component '{component_key}' sliced the component into {len(result.solids().vals())} disconnected floating pieces. "
-                f"Reduce cut dimensions or adjust offset_mm so the solid stays intact."
-            )
-        return result
+            return part
 
     if op.op in ("cut_cylinder", "union_cylinder"):
         prev_solids = len(part.solids().vals())
@@ -350,18 +356,24 @@ def _apply_operation(
         tool = _apply_rotation(tool, op.rotation_deg)
         if op.offset_mm != (0.0, 0.0, 0.0):
             tool = tool.translate(op.offset_mm)
-        result = part.cut(tool) if op.op == "cut_cylinder" else part.union(tool)
-        if not _has_valid_solid(result):
-            raise ValueError(
-                f"Boolean '{op.op}' on component '{component_key}' removed all solid volume or produced an invalid B-Rep solid. "
-                f"Adjust cut radius/height or offset_mm so it does not consume the entire part."
+        try:
+            result = part.cut(tool) if op.op == "cut_cylinder" else part.union(tool)
+            if not _has_valid_solid(result):
+                warnings.append(
+                    f"Skipped '{op.op}' on '{component_key}': operation removed all solid volume."
+                )
+                return part
+            if op.op == "cut_cylinder" and prev_solids == 1 and len(result.solids().vals()) > 1:
+                warnings.append(
+                    f"Skipped 'cut_cylinder' on '{component_key}': cut would slice the solid into {len(result.solids().vals())} disconnected pieces."
+                )
+                return part
+            return result
+        except Exception as exc:
+            warnings.append(
+                f"Skipped '{op.op}' on '{component_key}' due to OpenCascade boolean failure: {exc}"
             )
-        if op.op == "cut_cylinder" and prev_solids == 1 and len(result.solids().vals()) > 1:
-            raise ValueError(
-                f"Boolean 'cut_cylinder' on component '{component_key}' sliced the component into {len(result.solids().vals())} disconnected floating pieces. "
-                f"Make the cut shallower or narrower (e.g., recessed pockets on each side instead of cutting all the way through) so the solid remains one piece."
-            )
-        return result
+            return part
 
     if op.op == "shell":
         try:
@@ -371,12 +383,16 @@ def _apply_operation(
                 face_sel = op.open_face.replace("+", ">").replace("-", "<")
                 result = part.faces(face_sel).shell(-op.thickness_mm)
             if not _has_valid_solid(result):
-                raise ValueError("Shell produced zero valid solid volume.")
+                warnings.append(
+                    f"Skipped 'shell' on '{component_key}' (thickness={op.thickness_mm}mm): shell produced zero valid solid volume."
+                )
+                return part
             return result
         except Exception as exc:
-            raise ValueError(
-                f"Shell operation failed on '{component_key}' (thickness={op.thickness_mm}mm, open_face={op.open_face}): {exc}"
-            ) from exc
+            warnings.append(
+                f"Skipped 'shell' on '{component_key}' (thickness={op.thickness_mm}mm, open_face={op.open_face}) due to OpenCascade shell limit: {exc}"
+            )
+            return part
 
     if op.op == "fillet":
         sel_map = {"all": None, "vertical": "|Z", "top": ">Z", "bottom": "<Z"}

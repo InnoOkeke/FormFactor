@@ -356,6 +356,7 @@ function RenderSingleOp({
 
   if (op.op === "box" || op.op === "union_box" || op.op === "cut_box") {
     const isCut = op.op === "cut_box";
+    if (isCut && !isSelected) return null;
     const centered = op.op === "box" ? op.centered : true;
     const yOffset = centered ? 0 : (op.height_mm * MM_TO_SCENE) / 2;
     const rot = op.op === "box" ? ([0, 0, 0] as [number, number, number]) : cadRotToThree(op.rotation_deg);
@@ -410,6 +411,7 @@ function RenderSingleOp({
 
   if (op.op === "cylinder" || op.op === "union_cylinder" || op.op === "cut_cylinder") {
     const isCut = op.op === "cut_cylinder";
+    if (isCut && !isSelected) return null;
     const centered = op.op === "cylinder" ? op.centered : true;
     const yOffset = centered || op.axis !== "Z" ? 0 : (op.height_mm * MM_TO_SCENE) / 2;
     const axisRot: [number, number, number] =

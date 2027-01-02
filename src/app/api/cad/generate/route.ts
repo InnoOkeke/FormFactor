@@ -299,6 +299,7 @@ export async function POST(request: Request) {
             durationMs: Date.now() - startedAt,
             attempts: correctionHistory.length + 1,
             budgetTruncated,
+            error: workerResult?.error || "unknown",
           });
           return {
             status: 422,
