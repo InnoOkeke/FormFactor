@@ -1187,3 +1187,372 @@ def spur_gear(
 
     return gear
 
+
+# ============================================================================
+# 4. INTERACTIVE FARM TRACTOR & MULTI-PART BICYCLE KITS
+# ============================================================================
+
+def tractor_wheel(
+    outer_r: float = 30.0,
+    width: float = 19.0,
+    lugs: int = 14,
+    rim_ratio: float = 0.56,
+) -> tuple[cq.Workplane, cq.Workplane]:
+    """
+    Chunky lugged agricultural tractor wheel centered at origin, rotational axis along Y.
+    Returns (tire_wp, rim_wp) with rugged perimeter tread blocks and deep-dish steel rim.
+    """
+    rim_r = outer_r * rim_ratio
+    carcass_r = outer_r - 2.4
+
+    tire = cq.Workplane("XZ").circle(carcass_r).extrude(width * 0.5, both=True)
+    tire = _safe_chamfer(tire, min(2.0, width * 0.12))
+    tire = tire.cut(cq.Workplane("XZ").circle(rim_r - 0.3).extrude(width * 0.65, both=True))
+
+    # Rugged radial tractor tread lugs around the tire circumference
+    n = max(8, min(20, int(lugs)))
+    lug_len = max(3.2, (2.0 * math.pi * carcass_r / n) * 0.34)
+    for i in range(n):
+        ang = i * (360.0 / n)
+        lug = (
+            cq.Workplane("XY")
+            .box(lug_len, width * 0.94, 3.6, centered=(True, True, True))
+            .translate((0.0, 0.0, carcass_r + 1.0))
+            .rotate((0, 0, 0), (0, 1, 0), ang)
+        )
+        tire = tire.union(lug)
+
+    # Industrial deep-dish steel rim with recessed hub + lug bolts
+    rim = cq.Workplane("XZ").circle(rim_r).extrude(width * 0.44, both=True)
+    dish = cq.Workplane("XZ").circle(rim_r * 0.78).extrude(width * 0.24, both=True)
+    rim = rim.cut(dish.translate((0, width * 0.22, 0))).cut(dish.translate((0, -width * 0.22, 0)))
+    hub = cq.Workplane("XZ").circle(rim_r * 0.34).extrude(width * 0.48, both=True)
+    rim = rim.union(hub)
+    for j in range(6):
+        ang = j * (math.pi / 3.0)
+        bx = rim_r * 0.56 * math.cos(ang)
+        bz = rim_r * 0.56 * math.sin(ang)
+        bolt = cq.Workplane("XZ").circle(1.3).extrude(width * 0.34, both=True).translate((bx, 0, bz))
+        rim = rim.union(bolt)
+    return tire, rim
+
+
+def tractor_chassis_kit(
+    length: float = 152.0,
+    width: float = 52.0,
+    chassis_z: float = 19.0,
+    rear_wheel_r: float = 31.0,
+    front_wheel_r: float = 20.5,
+) -> tuple[cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane]:
+    """
+    AcreOS-style agricultural tractor lower body & hood kit (+X = front, Z=0 ground).
+    Returns (chassis_steps_fenders_wp, blue_hood_wp, grille_wp, headlights_wp, exhaust_wp, front_weights_wp).
+    """
+    # 1. Dark charcoal frame rails + rear wheel fenders + side access steps
+    chassis = (
+        cq.Workplane("XY")
+        .box(length * 0.86, width * 0.62, 16.0, centered=(True, True, False))
+        .translate((0.0, 0.0, chassis_z))
+    )
+    # Rear fenders arching over the giant rear wheels (-X)
+    rear_x = -length * 0.28
+    for side in (1.0, -1.0):
+        fy = side * (width * 0.58)
+        fender_top = (
+            cq.Workplane("XY")
+            .box(rear_wheel_r * 1.45, 22.0, 4.5, centered=(True, True, False))
+            .translate((rear_x, fy, rear_wheel_r * 2.0 + 3.0))
+        )
+        fender_front = (
+            cq.Workplane("XY")
+            .box(5.0, 22.0, 18.0, centered=(True, True, False))
+            .rotate((0, 0, 0), (0, 1, 0), 22.0)
+            .translate((rear_x + rear_wheel_r * 0.72, fy, rear_wheel_r * 2.0 - 11.0))
+        )
+        # Side boarding steps
+        step1 = (
+            cq.Workplane("XY")
+            .box(16.0, 8.0, 2.5, centered=(True, True, False))
+            .translate((-2.0, side * (width * 0.44), chassis_z - 4.0))
+        )
+        step2 = (
+            cq.Workplane("XY")
+            .box(16.0, 8.0, 2.5, centered=(True, True, False))
+            .translate((-2.0, side * (width * 0.40), chassis_z + 4.0))
+        )
+        chassis = chassis.union(fender_top).union(fender_front).union(step1).union(step2)
+
+    # 2. Iconic beveled tractor engine hood (+X forward)
+    hood_l = length * 0.44
+    hood_w = width * 0.72
+    hood_h = 30.0
+    hood_x = length * 0.20
+    hood = (
+        cq.Workplane("XY")
+        .box(hood_l, hood_w, hood_h, centered=(True, True, False))
+        .translate((hood_x, 0.0, chassis_z + 13.0))
+    )
+    hood = _safe_chamfer(hood, 3.2, ">Z")
+
+    # 3. Front radiator grille + side louver vents
+    grille_x = hood_x + hood_l * 0.5 + 1.0
+    grille = (
+        cq.Workplane("XY")
+        .box(4.0, hood_w * 0.78, hood_h * 0.66, centered=(True, True, False))
+        .translate((grille_x, 0.0, chassis_z + 16.0))
+    )
+
+    # 4. Dual front LED headlights
+    hl_z = chassis_z + 13.0 + hood_h - 6.0
+    hl_l = cq.Workplane("XY").box(4.5, 9.5, 4.8, centered=(True, True, True)).translate((grille_x + 1.2, hood_w * 0.28, hl_z))
+    hl_r = cq.Workplane("XY").box(4.5, 9.5, 4.8, centered=(True, True, True)).translate((grille_x + 1.2, -hood_w * 0.28, hl_z))
+    headlights = hl_l.union(hl_r)
+
+    # 5. Tall vertical side exhaust stack with curved tip
+    ex_x = hood_x - hood_l * 0.26
+    ex_y = hood_w * 0.5 + 4.5
+    exhaust = swept_tube(
+        [
+            (ex_x, ex_y - 3.5, chassis_z + 18.0),
+            (ex_x, ex_y, chassis_z + 24.0),
+            (ex_x, ex_y, chassis_z + 78.0),
+            (ex_x - 5.0, ex_y + 3.0, chassis_z + 86.0),
+        ],
+        radius=3.4,
+    )
+
+    # 6. Front cast-iron ballast weights
+    weights = (
+        cq.Workplane("XY")
+        .box(16.0, width * 0.66, 15.0, centered=(True, True, False))
+        .translate((hood_x + hood_l * 0.5 + 9.0, 0.0, chassis_z + 1.0))
+    )
+    weights = _safe_chamfer(weights, 1.5, ">Z")
+
+    return chassis, hood, grille, headlights, exhaust, weights
+
+
+def tractor_cab_kit(
+    length: float = 54.0,
+    width: float = 54.0,
+    height: float = 50.0,
+    cab_x: float = -24.0,
+    base_z: float = 40.0,
+) -> tuple[cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane]:
+    """
+    Panoramic glazed tractor cab with ROPS pillars, tinted glass, overhanging white roof,
+    and top amber beacon. Returns (cab_frame_wp, cab_glass_wp, cab_roof_wp, amber_beacon_wp).
+    """
+    hl = length * 0.5
+    hw = width * 0.5
+
+    # 4 corner ROPS pillars + lower sill frame
+    sill = (
+        cq.Workplane("XY")
+        .box(length, width, 6.0, centered=(True, True, False))
+        .translate((cab_x, 0.0, base_z))
+    )
+    frame = sill
+    for sx in (-1.0, 1.0):
+        for sy in (-1.0, 1.0):
+            pillar = (
+                cq.Workplane("XY")
+                .box(4.2, 4.2, height, centered=(True, True, False))
+                .translate((cab_x + sx * (hl - 2.4), sy * (hw - 2.4), base_z + 4.0))
+            )
+            frame = frame.union(pillar)
+
+    # Translucent tinted panoramic greenhouse shell (hollowed inside so driver seat & steering wheel are clearly visible!)
+    glass_outer = (
+        cq.Workplane("XY")
+        .box(length - 2.5, width - 2.5, height - 4.0, centered=(True, True, False))
+        .translate((cab_x, 0.0, base_z + 5.0))
+    )
+    glass_inner = (
+        cq.Workplane("XY")
+        .box(length - 8.0, width - 8.0, height, centered=(True, True, False))
+        .translate((cab_x, 0.0, base_z + 3.0))
+    )
+    cab_glass = glass_outer.cut(glass_inner)
+
+    # Crisp overhanging cab roof with subtle bevel
+    roof = (
+        cq.Workplane("XY")
+        .box(length + 8.0, width + 6.0, 7.5, centered=(True, True, False))
+        .translate((cab_x + 1.0, 0.0, base_z + height + 1.0))
+    )
+    roof = _safe_chamfer(roof, 2.2, ">Z")
+
+    # Amber safety warning beacon on roof top
+    beacon = (
+        cq.Workplane("XY")
+        .circle(3.8)
+        .extrude(8.5)
+        .translate((cab_x + hl * 0.45, hw * 0.52, base_z + height + 8.0))
+    )
+    beacon = _safe_chamfer(beacon, 1.2, ">Z")
+
+    return frame, cab_glass, roof, beacon
+
+
+def bike_wheel(
+    outer_r: float = 34.0,
+    tire_r: float = 3.2,
+    spokes: int = 12,
+) -> tuple[cq.Workplane, cq.Workplane, cq.Workplane]:
+    """
+    Precision bicycle wheel centered at origin, rotational axis along Y.
+    Returns (tire_wp, alloy_rim_spokes_wp, brake_disc_wp).
+    """
+    rim_outer_r = outer_r - tire_r * 0.9
+    rim_inner_r = rim_outer_r - 2.6
+
+    # Rubber pneumatic tire ring with chamfered profile
+    tire = (
+        cq.Workplane("XZ")
+        .circle(outer_r)
+        .circle(rim_outer_r - 0.3)
+        .extrude(tire_r * 1.1, both=True)
+    )
+    tire = _safe_chamfer(tire, min(1.3, tire_r * 0.38))
+
+    # Alloy hoop rim + central hub + radial spokes
+    rim = (
+        cq.Workplane("XZ")
+        .circle(rim_outer_r)
+        .circle(rim_inner_r)
+        .extrude(tire_r * 0.85, both=True)
+    )
+    hub = cq.Workplane("XZ").circle(4.2).extrude(5.5, both=True)
+    rim = rim.union(hub)
+
+    n = max(6, min(18, int(spokes)))
+    spoke_len = rim_inner_r - 2.5
+    for i in range(n):
+        ang = i * (360.0 / n)
+        sp = (
+            cq.Workplane("XY")
+            .box(spoke_len, 1.3, 1.3, centered=(True, True, True))
+            .translate((3.0 + spoke_len * 0.5, 0.0, 0.0))
+            .rotate((0, 0, 0), (0, 1, 0), ang)
+        )
+        rim = rim.union(sp)
+
+    # Left-side stainless disc brake rotor
+    disc = (
+        cq.Workplane("XZ")
+        .circle(outer_r * 0.30)
+        .circle(4.0)
+        .extrude(0.9, both=True)
+        .translate((0.0, 4.6, 0.0))
+    )
+    return tire, rim, disc
+
+
+def bike_frame_kit(
+    wheelbase: float = 108.0,
+    wheel_r: float = 34.0,
+) -> tuple[cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane, cq.Workplane]:
+    """
+    Complete multi-part road/gravel bicycle chassis kit (+X = front, Z=0 ground).
+    Front & rear wheel centers sit at (+wheelbase/2, 0, wheel_r) and (-wheelbase/2, 0, wheel_r).
+    Returns (diamond_frame_wp, front_fork_wp, handlebar_stem_wp, saddle_post_wp, crank_pedals_wp, chain_drive_wp).
+    """
+    front_x = wheelbase * 0.5
+    rear_x = -wheelbase * 0.5
+    bb_x = -8.0
+    bb_z = wheel_r - 5.5
+    seat_top = (-22.0, 0.0, wheel_r + 44.0)
+    head_top = (front_x - 17.0, 0.0, wheel_r + 46.0)
+    head_bot = (front_x - 12.0, 0.0, wheel_r + 28.0)
+
+    # 1. Classic tubular diamond frame (top tube, down tube, seat tube, head tube, stays, bottom bracket)
+    tubes = [
+        swept_tube([(bb_x, 0, bb_z), seat_top], radius=2.6),
+        swept_tube([(bb_x, 0, bb_z), head_bot], radius=2.9),
+        swept_tube([seat_top, head_top], radius=2.5),
+        swept_tube([head_bot, head_top], radius=3.1),
+        # Twin rear chainstays & seatstays straddling the rear wheel cleanly!
+        swept_tube([(bb_x, 4.5, bb_z), (rear_x, 7.2, wheel_r)], radius=1.9),
+        swept_tube([(bb_x, -4.5, bb_z), (rear_x, -7.2, wheel_r)], radius=1.9),
+        swept_tube([(seat_top[0], 3.0, seat_top[2] - 4.0), (rear_x, 7.2, wheel_r)], radius=1.7),
+        swept_tube([(seat_top[0], -3.0, seat_top[2] - 4.0), (rear_x, -7.2, wheel_r)], radius=1.7),
+    ]
+    frame = cq.Workplane("XZ").circle(4.6).extrude(6.5, both=True).translate((bb_x, 0, bb_z))
+    for t in tubes:
+        frame = frame.union(t)
+
+    # 2. Front steering fork (twin blades + steerer crown)
+    crown = (head_bot[0] + 1.5, 0.0, head_bot[2] - 2.0)
+    fork_l = swept_tube([crown, (crown[0] + 2.0, 7.0, crown[2] - 4.0), (front_x, 7.2, wheel_r)], radius=2.0)
+    fork_r = swept_tube([crown, (crown[0] + 2.0, -7.0, crown[2] - 4.0), (front_x, -7.2, wheel_r)], radius=2.0)
+    steerer = swept_tube([crown, (head_top[0] - 1.5, 0.0, head_top[2] + 9.0)], radius=2.3)
+    front_fork = fork_l.union(fork_r).union(steerer)
+
+    # 3. Stem + sport handlebars + grips
+    stem_top = (head_top[0] - 1.5, 0.0, head_top[2] + 9.0)
+    bar_c = (stem_top[0] + 10.5, 0.0, stem_top[2] + 1.5)
+    stem = swept_tube([stem_top, bar_c], radius=2.2)
+    bar = swept_tube(
+        [
+            (bar_c[0] - 5.0, -25.0, bar_c[2] + 1.0),
+            (bar_c[0], -12.0, bar_c[2]),
+            bar_c,
+            (bar_c[0], 12.0, bar_c[2]),
+            (bar_c[0] - 5.0, 25.0, bar_c[2] + 1.0),
+        ],
+        radius=2.1,
+    )
+    handlebar = stem.union(bar)
+
+    # 4. Seatpost + contoured racing saddle
+    post_top = (seat_top[0] - 3.5, 0.0, seat_top[2] + 15.0)
+    post = swept_tube([seat_top, post_top], radius=2.1)
+    saddle_body = (
+        cq.Workplane("XY")
+        .box(24.0, 11.5, 4.2, centered=(True, True, False))
+        .translate((post_top[0] + 1.5, 0.0, post_top[2]))
+    )
+    saddle_body = _safe_fillet(saddle_body, 4.0, "|Z")
+    saddle = post.union(saddle_body)
+
+    # 5. Crankset (chainring + dual crank arms + flat pedals) centered on bottom bracket
+    chainring = (
+        cq.Workplane("XZ")
+        .circle(11.5)
+        .circle(4.5)
+        .extrude(1.4, both=True)
+        .translate((bb_x, -6.5, bb_z))
+    )
+    crank_r = (
+        cq.Workplane("XY")
+        .box(3.5, 2.2, 16.0, centered=(True, True, False))
+        .translate((bb_x, -8.5, bb_z))
+    )
+    pedal_r = (
+        cq.Workplane("XY")
+        .box(9.5, 7.5, 2.4, centered=(True, True, True))
+        .translate((bb_x, -13.0, bb_z + 15.5))
+    )
+    crank_l = (
+        cq.Workplane("XY")
+        .box(3.5, 2.2, 16.0, centered=(True, True, False))
+        .translate((bb_x, 8.5, bb_z - 16.0))
+    )
+    pedal_l = (
+        cq.Workplane("XY")
+        .box(9.5, 7.5, 2.4, centered=(True, True, True))
+        .translate((bb_x, 13.0, bb_z - 15.5))
+    )
+    crank_axle = cq.Workplane("XZ").circle(2.4).extrude(9.5, both=True).translate((bb_x, 0, bb_z))
+    crank_pedals = chainring.union(crank_r).union(pedal_r).union(crank_l).union(pedal_l).union(crank_axle)
+
+    # 6. Drive chain loop + rear cassette sprocket
+    cassette = cq.Workplane("XZ").circle(6.8).extrude(2.2, both=True).translate((rear_x, -6.5, wheel_r))
+    chain_top = swept_tube([(bb_x, -6.5, bb_z + 10.5), (rear_x, -6.5, wheel_r + 6.0)], radius=1.2)
+    chain_bot = swept_tube([(bb_x, -6.5, bb_z - 10.5), (rear_x, -6.5, wheel_r - 6.0)], radius=1.2)
+    chain_drive = cassette.union(chain_top).union(chain_bot)
+
+    return frame, front_fork, handlebar, saddle, crank_pedals, chain_drive
+
+

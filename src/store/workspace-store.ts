@@ -93,10 +93,21 @@ interface WorkspaceState {
   selectedComponentKey: string | null;
   isolatedComponentKey: string | null;
   showDimensions: boolean;
+  showGrid: boolean;
   sectionEnabled: boolean;
   sectionHeightRatio: number;
   explodeRatio: number;
   turntableEnabled: boolean;
+
+  // Live Interactive Digital-Twin Simulation Controls
+  lampOn: boolean;
+  lampBrightness: number;
+  headlightsOn: boolean;
+  canopyOpen: boolean;
+  lidOpen: boolean;
+  driveActive: boolean;
+  steerAngleDeg: number;
+  rotorsSpinning: boolean;
 
   // Actions
   setInterpretation: (
@@ -159,10 +170,21 @@ interface WorkspaceState {
   setRenderMode: (mode: ViewportRenderMode) => void;
   triggerCameraPreset: (preset: CameraPreset) => void;
   toggleDimensions: () => void;
+  toggleGrid: () => void;
   setSectionEnabled: (enabled: boolean) => void;
   setSectionHeightRatio: (ratio: number) => void;
   setExplodeRatio: (ratio: number) => void;
   toggleTurntable: () => void;
+
+  // Interactive Digital-Twin Actions
+  toggleLamp: () => void;
+  setLampBrightness: (v: number) => void;
+  toggleHeadlights: () => void;
+  toggleCanopyOpen: () => void;
+  toggleLidOpen: () => void;
+  toggleDriveActive: () => void;
+  setSteerAngleDeg: (deg: number) => void;
+  toggleRotorsSpinning: () => void;
 
   // Versioning
   saveVersionSnapshot: (summary?: string) => SavedVersionSnapshot | null;
@@ -208,10 +230,20 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   selectedComponentKey: null,
   isolatedComponentKey: null,
   showDimensions: false,
+  showGrid: true,
   sectionEnabled: false,
   sectionHeightRatio: 0.5,
   explodeRatio: 0,
   turntableEnabled: false,
+
+  lampOn: true,
+  lampBrightness: 0.85,
+  headlightsOn: true,
+  canopyOpen: false,
+  lidOpen: false,
+  driveActive: false,
+  steerAngleDeg: 0,
+  rotorsSpinning: false,
 
   setInterpretation: (interpretation, imageAnalysis) =>
     set((state) => ({
@@ -466,12 +498,27 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set((state) => ({ cameraPreset, cameraNonce: state.cameraNonce + 1 })),
   toggleDimensions: () =>
     set((state) => ({ showDimensions: !state.showDimensions })),
+  toggleGrid: () => set((state) => ({ showGrid: !state.showGrid })),
   setSectionEnabled: (sectionEnabled) => set({ sectionEnabled }),
   setSectionHeightRatio: (sectionHeightRatio) => set({ sectionHeightRatio }),
   setExplodeRatio: (explodeRatio) =>
     set({ explodeRatio: Math.max(0, Math.min(1, explodeRatio)) }),
   toggleTurntable: () =>
     set((state) => ({ turntableEnabled: !state.turntableEnabled })),
+
+  toggleLamp: () => set((state) => ({ lampOn: !state.lampOn })),
+  setLampBrightness: (v) =>
+    set({ lampBrightness: Math.max(0.1, Math.min(1, v)), lampOn: true }),
+  toggleHeadlights: () =>
+    set((state) => ({ headlightsOn: !state.headlightsOn })),
+  toggleCanopyOpen: () => set((state) => ({ canopyOpen: !state.canopyOpen })),
+  toggleLidOpen: () => set((state) => ({ lidOpen: !state.lidOpen })),
+  toggleDriveActive: () =>
+    set((state) => ({ driveActive: !state.driveActive })),
+  setSteerAngleDeg: (deg) =>
+    set({ steerAngleDeg: Math.max(-32, Math.min(32, deg)) }),
+  toggleRotorsSpinning: () =>
+    set((state) => ({ rotorsSpinning: !state.rotorsSpinning })),
 
   saveVersionSnapshot: (summary) => {
     const state = get();
@@ -530,5 +577,13 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       isolatedComponentKey: null,
       explodeRatio: 0,
       turntableEnabled: false,
+      lampOn: true,
+      lampBrightness: 0.85,
+      headlightsOn: true,
+      canopyOpen: false,
+      lidOpen: false,
+      driveActive: false,
+      steerAngleDeg: 0,
+      rotorsSpinning: false,
     }),
 }));

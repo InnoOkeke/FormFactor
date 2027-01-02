@@ -928,6 +928,13 @@ Vehicles, Automotive & Sculpted Assemblies (+X = front, -X = rear, Y = left/righ
 - \`ff.steering_wheel(radius=7.5, col_len=12.0, tilt_deg=22.0)\` -> 3-spoke sport steering wheel + tilted column (translate to driver seat Y, e.g. \`(dash_x - 8, +15.0, dash_z + 8)\`)
 - \`ff.car_accent_kit(width=78.0, nose_x=91.0, tail_x=-95.0, front_z=17.5, rear_z=25.0, exhaust_z=9.5)\` -> returns \`(headlights_wp, taillight_bar_wp, quad_exhaust_wp)\` in global car coordinates!
 
+Farm Tractors & Multi-Part Bicycles (Interactive Digital Twins — use clear keys like \`tire_*\`, \`rim_*\`, \`headlights\`, \`cab_glass\`, \`amber_beacon\`, \`steering_wheel\`, \`handlebar\`, \`crank_pedals\` so the 3D showroom auto-enables Drive, Steer, Lights, Interior & Ride!):
+- \`ff.tractor_wheel(outer_r=31.0, width=19.0, lugs=14, rim_ratio=0.56)\` -> returns \`(tire_wp, rim_wp)\` chunky lugged agricultural wheel centered at origin, axis along Y! Use giant rear wheels (\`outer_r=31, width=20\`) at \`x=-42, z=31\` and smaller steerable front wheels (\`outer_r=20.5, width=13\`) at \`x=+46, z=20.5\`, connected with \`ff.axle_shaft\`!
+- \`ff.tractor_chassis_kit(length=152.0, width=52.0, chassis_z=19.0, rear_wheel_r=31.0, front_wheel_r=20.5)\` -> returns \`(chassis_steps_fenders_wp, blue_hood_wp, grille_wp, headlights_wp, exhaust_wp, front_weights_wp)\` in global tractor coordinates!
+- \`ff.tractor_cab_kit(length=54.0, width=54.0, height=50.0, cab_x=-24.0, base_z=40.0)\` -> returns \`(cab_frame_wp, cab_glass_wp, cab_roof_wp, amber_beacon_wp)\`! Add \`ff.bucket_seat\` + \`ff.steering_wheel\` inside the cab so opening the cab reveals the full interior!
+- \`ff.bike_wheel(outer_r=34.0, tire_r=3.2, spokes=12)\` -> returns \`(tire_wp, rim_spokes_wp, brake_disc_wp)\` centered at origin, axis along Y! Translate front to \`(+wheelbase/2, 0, outer_r)\` and rear to \`(-wheelbase/2, 0, outer_r)\`!
+- \`ff.bike_frame_kit(wheelbase=108.0, wheel_r=34.0)\` -> returns \`(diamond_frame_wp, front_fork_wp, handlebar_stem_wp, saddle_post_wp, crank_pedals_wp, chain_drive_wp)\` — ALL real bicycle parts separated for interactive inspection, riding, steering & explosion!
+
 Everyday, Home, Desk, Gaming & Creative Objects (make designs joyful for everyone!):
 - \`ff.fluted_planter(outer_r=48.0, height=96.0, wall=4.2, ribs=18, drainage_hole=True)\` -> architectural ribbed ceramic-style planter/vase (base at Z=0)
 - \`ff.ergonomic_mug(outer_r=41.0, height=94.0, wall=4.2, handle_reach=28.0)\` -> chamfered coffee mug/tumbler with smooth 3D spline-swept handle

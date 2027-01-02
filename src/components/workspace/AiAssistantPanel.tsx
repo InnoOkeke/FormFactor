@@ -39,24 +39,24 @@ interface AiAssistantPanelProps {
 
 const STAGE1_PRESETS = [
   {
-    label: "GT Sports Car",
+    label: "Farm Tractor",
     prompt:
-      "1:24 scale mid-engine GT sports coupe (195 mm long x 86 mm wide x 54 mm tall) with sculpted red aerodynamic body, recessed wheel arches, 4 five-spoke alloy wheels with rubber tires, LED headlights, rear taillight bar, quad exhausts, carbon front splitter, twin-pylon GT rear wing, rear diffuser, and transparent tinted acrylic canopy revealing twin bucket seats, center console, dashboard, and 3-spoke steering wheel.",
+      "AcreOS-style interactive blue agricultural farm tractor (155 mm long) with giant chunky lugged rear tyres, smaller steerable front tyres, cobalt-blue beveled engine hood, slatted front grille, glowing LED headlights, vertical side exhaust stack, front ballast weights, side boarding steps, panoramic tinted glass cab with white roof, glowing amber roof beacon, and visible driver seat & 3-spoke steering wheel inside.",
   },
   {
-    label: "Fluted Planter",
+    label: "Sport Bike",
     prompt:
-      "Modern sage-ceramic style fluted architectural desk planter (96 mm diameter x 98 mm tall) with 18 sculpted vertical ribs, clean drainage hole, and a matching saucer base for 3D printing.",
-  },
-  {
-    label: "Headset Stand",
-    prompt:
-      "Minimalist gaming and studio headphone stand (225 mm tall) with a weighted matte charcoal circular base, sweeping brushed aluminum curved support spine, and contoured orange padded headband cradle.",
+      "Detailed multi-part road and gravel bicycle (175 mm long) with tubular diamond frame, steerable front fork, front and rear spoked wheels with rubber tires and disc brake rotors, swept handlebars with stem, contoured saddle and seatpost, crankset with dual pedals, and chain drive.",
   },
   {
     label: "Desk Lamp",
     prompt:
-      "Modern Dieter Rams architectural desk lamp with circular brushed aluminium base (130 mm diameter), anodized orange knurled dimmer knob, smooth 3D swept tubular arm, chamfered LED lamp head, and USB-C charging port cutout. Total height around 240 mm.",
+      "Modern Dieter Rams architectural desk lamp with circular brushed aluminium base (130 mm diameter), anodized orange knurled dimmer knob, smooth 3D swept tubular arm, chamfered LED lamp head with glowing diffuser lens, and USB-C charging port cutout. Total height around 240 mm.",
+  },
+  {
+    label: "GT Sports Car",
+    prompt:
+      "1:24 scale mid-engine GT sports coupe (195 mm long x 86 mm wide x 54 mm tall) with sculpted red aerodynamic body, recessed wheel arches, 4 five-spoke alloy wheels with rubber tires, LED headlights, rear taillight bar, quad exhausts, carbon front splitter, twin-pylon GT rear wing, rear diffuser, and transparent tinted acrylic canopy revealing twin bucket seats, center console, dashboard, and 3-spoke steering wheel.",
   },
   {
     label: "Quad Drone",
@@ -64,9 +64,9 @@ const STAGE1_PRESETS = [
       "Compact 170 mm matte carbon X-frame quadcopter drone with chamfered avionics canopy, protective prop guards, and 4 safety-orange three-blade rotors.",
   },
   {
-    label: "RPi 5 Case",
+    label: "Fluted Planter",
     prompt:
-      "Compact ventilated Raspberry Pi 5 desktop enclosure, 95 mm x 68 mm x 32 mm, interlocking detachable top lid, M3 screw bosses, cooling vent grille, USB-C cutout, 2.4 mm PETG walls for FDM printing.",
+      "Modern sage-ceramic style fluted architectural desk planter (96 mm diameter x 98 mm tall) with 18 sculpted vertical ribs, clean drainage hole, and a matching saucer base for 3D printing.",
   },
 ];
 
