@@ -15,6 +15,7 @@ import {
   type ProductInterpretation,
   type ValidationReportPayload,
 } from "@/lib/cad-ir/schema";
+import { ObjectInteractionsArraySchema } from "@/lib/cad-ir/interactions";
 
 const BEDROCK_FALLBACK_COOLDOWN_MS = 60_000;
 let _bedrockUnavailableUntil = 0;
@@ -888,6 +889,7 @@ export const CadQueryV3OutputSchema = z.object({
   category: z.string().min(1).max(80),
   summary: z.string().min(1).max(600),
   cadquery_script: z.string().min(40).max(38000),
+  interactions: ObjectInteractionsArraySchema.default([]),
 });
 
 export type CadQueryV3Output = z.infer<typeof CadQueryV3OutputSchema>;
@@ -951,9 +953,18 @@ ENGINEERING QUALITY RULES:
 2. Always use cohesive, high-contrast realistic industrial hex colors (matte carbon \`#1A1D22\`, anodized graphite \`#242931\`, brushed alloy \`#D4D8DD\`, satin body paint \`#C92A2A\` / \`#FF7139\` / \`#1F3A52\`, rubber tire \`#14171C\`, translucent acrylic \`#94B3C8\` or \`#EEF4FA\`).
 3. Keep fillet/chamfer radii conservative so OpenCascade never fails.
 
+OBJECT-SPECIFIC INTERACTIVE DIGITAL-TWIN FEATURES (\`interactions\` array — CRITICAL!):
+Every object MUST receive ONLY the real interactive features that belong to THAT exact product (referencing exact \`key\` names from \`build_parts()\`) — NEVER add \`drive\` to a lamp, planter, speaker, or mug, and NEVER add fake controls to static decor!
+Choose 0 to 4 tailored interactions from these 4 primitives:
+1. \`{"id":"...","type":"light","label":"Lamp Light","target_keys":["led_diffuser"],"color":"#FFE8C2","dimmable":true,"cast_beam":true,"pulse":false,"default_on":true}\` -> Use for lamps, lanterns, flashlights, vehicle headlights/taillights/beacons, screens, speaker LED rings.
+2. \`{"id":"...","type":"drive","label":"Drive"|"Ride Bike","wheel_keys":[...],"front_wheel_keys":[...],"steering_keys":[...],"crank_keys":[...],"max_steer_deg":28}\` -> Use ONLY for wheeled vehicles (cars, trucks, vans, tractors, bikes, rovers)!
+3. \`{"id":"...","type":"slide","label":"Open Lid"|"Interior View"|"Pull Drawer","active_label":"Close ...","target_keys":[...],"offset_mm":[dx,dy,dz],"tilt_deg":[rx,ry,rz]}\` -> Use for opening lids, car/tractor canopies/hoods, drawers, sliding covers.
+4. \`{"id":"...","type":"rotate","label":"Tilt Lamp Head"|"Hover Test"|"Spin Blades"|"Turn Knob","target_keys":[...],"axis":"X"|"Y"|"Z","continuous":true|false,"rpm":360,"min_deg":-35,"max_deg":35,"hover_lift_mm":0}\` -> \`continuous:true\` spins fans/rotors/gears (set \`hover_lift_mm:55\` ONLY for drones/helicopters!); \`continuous:false\` creates an interactive angle slider (lamp head tilt, hinged laptop screen, robot arm joint, steering inspection, dimmer dial!).
+- Static decor (planters, mugs, phone stands, headset stands) should return \`"interactions":[]\` (or a single subtle control only if genuinely movable).
+
 OUTPUT FORMAT:
 Return ONLY a single compact JSON object matching:
-{"product_name":"...","category":"...","summary":"...","cadquery_script":"..."}
+{"product_name":"...","category":"...","summary":"...","cadquery_script":"...","interactions":[...]}
 No markdown fences, no commentary outside the JSON.`;
 
 export async function generateCadQueryScript(params: {

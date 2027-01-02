@@ -60,6 +60,7 @@ export default function ProjectWorkspacePage() {
   const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
   const setCadqueryScript = useWorkspaceStore((s) => s.setCadqueryScript);
+  const setObjectInteractions = useWorkspaceStore((s) => s.setObjectInteractions);
   const resetWorkspace = useWorkspaceStore((s) => s.resetWorkspace);
 
   // Automatically resolve a short-lived presigned S3 URL for the OpenCascade GLB preview
@@ -231,7 +232,10 @@ export default function ProjectWorkspacePage() {
               ) {
                 setCadqueryScript(rawIr.__cadquery_script);
               }
-              const { __cadquery_script: _stripped, ...cleanIr } = rawIr;
+              if (Array.isArray(rawIr.__interactions)) {
+                setObjectInteractions(rawIr.__interactions as Parameters<typeof setObjectInteractions>[0]);
+              }
+              const { __cadquery_script: _stripped, __interactions: _si, ...cleanIr } = rawIr;
               setCadIr(cleanIr as Parameters<typeof setCadIr>[0], false);
             }
             // Restore saved version snapshots & latest validation report for Definition of Done #16
@@ -313,7 +317,7 @@ export default function ProjectWorkspacePage() {
     return () => {
       active = false;
     };
-  }, [projectId, resetWorkspace, router, setCadIr, setCadqueryScript]);
+  }, [projectId, resetWorkspace, router, setCadIr, setCadqueryScript, setObjectInteractions]);
 
   const ensureDesignAndConversation = useCallback(async () => {
     if (!isBackendConfigured() || !project) {
@@ -486,9 +490,13 @@ export default function ProjectWorkspacePage() {
         );
         const nextVersionNumber = Math.max(snap.versionNumber, highestDbVersion + 1);
 
-        const persistedCadIrPayload = state.cadqueryScript
-          ? { ...state.cadIr, __cadquery_script: state.cadqueryScript }
-          : state.cadIr;
+        const persistedCadIrPayload = {
+          ...state.cadIr,
+          ...(state.cadqueryScript ? { __cadquery_script: state.cadqueryScript } : {}),
+          ...(state.objectInteractions.length > 0
+            ? { __interactions: state.objectInteractions }
+            : {}),
+        };
 
         const { data: versionRow, error: vErr } = await backend
           .from("design_versions")

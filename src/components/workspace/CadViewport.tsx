@@ -17,7 +17,6 @@ import type { OrbitControls as OrbitControlsImpl } from "three-stdlib";
 import {
   Box,
   Camera,
-  Car,
   Check,
   Crosshair,
   DoorOpen,
@@ -35,12 +34,17 @@ import {
   RotateCw,
   Ruler,
   Scissors,
+  SlidersHorizontal,
   Square,
   Sun,
   X,
 } from "lucide-react";
 import type { CadComponent, CadIrDocument, CadOperation } from "@/lib/cad-ir/schema";
 import { formatDimension } from "@/lib/cad-ir/codegen";
+import {
+  inferFallbackInteractions,
+  type ObjectInteraction,
+} from "@/lib/cad-ir/interactions";
 import {
   useWorkspaceStore,
   type CameraPreset,
@@ -51,7 +55,6 @@ const DEG2RAD = Math.PI / 180;
 const SELECTION_ORANGE = "#FF7139";
 const MM_TO_SCENE = 0.01;
 
-// Curated tactile material & color swatches for instant one-click styling
 export const QUICK_FINISH_SWATCHES: Array<{
   label: string;
   color: string;
@@ -67,80 +70,6 @@ export const QUICK_FINISH_SWATCHES: Array<{
   { label: "Chalk White", color: "#F0EFEA", material: "pla" },
   { label: "Smoked Glass", color: "#8DB1C9", material: "acrylic_pmma" },
 ];
-
-type PartRole =
-  | "wheel"
-  | "steering"
-  | "canopy"
-  | "lid"
-  | "lamp_lens"
-  | "headlight"
-  | "taillight"
-  | "beacon"
-  | "rotor"
-  | "crank"
-  | "gear"
-  | "body";
-
-function classifyPartRole(key: string, name: string): PartRole {
-  const s = `${key} ${name}`.toLowerCase();
-  if (/(prop|rotor|blade|fan_blade)/.test(s)) return "rotor";
-  if (/(tire|tyre|wheel|rim|hub)/.test(s) && !/(steering|flywheel)/.test(s)) return "wheel";
-  if (/(steering|handlebar|fork)/.test(s)) return "steering";
-  if (/(crank|pedal)/.test(s)) return "crank";
-  if (/(gear|sprocket|cog)/.test(s)) return "gear";
-  if (/(canopy|cab_glass|cab_roof|windshield|greenhouse|roof)/.test(s)) return "canopy";
-  if (/(lid|cap|cover)/.test(s) && !/(hub|center_cap|top_cap)/.test(s)) return "lid";
-  if (/(diffuser|lamp_lens|bulb|led_panel|led_lens|light_bar)/.test(s)) return "lamp_lens";
-  if (/(headlight|front_light)/.test(s)) return "headlight";
-  if (/(taillight|rear_light|brake_light)/.test(s)) return "taillight";
-  if (/(beacon|warning_light)/.test(s)) return "beacon";
-  return "body";
-}
-
-interface DetectedCapabilities {
-  isLamp: boolean;
-  isVehicle: boolean;
-  isBike: boolean;
-  hasHeadlights: boolean;
-  hasCanopy: boolean;
-  hasLid: boolean;
-  hasRotors: boolean;
-  hasGears: boolean;
-}
-
-function detectCapabilities(cadIr: CadIrDocument | null): DetectedCapabilities {
-  const empty: DetectedCapabilities = {
-    isLamp: false,
-    isVehicle: false,
-    isBike: false,
-    hasHeadlights: false,
-    hasCanopy: false,
-    hasLid: false,
-    hasRotors: false,
-    hasGears: false,
-  };
-  if (!cadIr) return empty;
-  const meta = `${cadIr.product_name} ${cadIr.category}`.toLowerCase();
-  const roles = cadIr.components.map((c) => classifyPartRole(c.component_key, c.name));
-  const hasWheel = roles.includes("wheel");
-  const isBike = /(bike|bicycle|cycle|moto)/.test(meta) || roles.includes("crank");
-  const isLamp =
-    /(lamp|light|lantern|sconce)/.test(meta) || roles.includes("lamp_lens");
-  const isVehicle =
-    hasWheel || /(car|coupe|supercar|tractor|truck|rover|vehicle|bike|bicycle)/.test(meta);
-
-  return {
-    isLamp,
-    isVehicle,
-    isBike,
-    hasHeadlights: roles.includes("headlight") || roles.includes("taillight") || roles.includes("beacon") || (isVehicle && !isBike),
-    hasCanopy: roles.includes("canopy"),
-    hasLid: roles.includes("lid"),
-    hasRotors: roles.includes("rotor") || /(drone|quad|heli|fan)/.test(meta),
-    hasGears: roles.includes("gear"),
-  };
-}
 
 function cadPosToThree(pos: [number, number, number]): [number, number, number] {
   return [pos[0] * MM_TO_SCENE, pos[2] * MM_TO_SCENE, -pos[1] * MM_TO_SCENE];
@@ -199,15 +128,9 @@ function buildExtrudedGeometry(
   if (smooth && pts.length >= 3) {
     const curve = new THREE.SplineCurve([...pts, pts[0]]);
     const sampled = curve.getPoints(Math.min(96, pts.length * 10));
-    sampled.forEach((p, idx) => {
-      if (idx === 0) shape.moveTo(p.x, p.y);
-      else shape.lineTo(p.x, p.y);
-    });
+    sampled.forEach((p, idx) => (idx === 0 ? shape.moveTo(p.x, p.y) : shape.lineTo(p.x, p.y)));
   } else {
-    pts.forEach((p, idx) => {
-      if (idx === 0) shape.moveTo(p.x, p.y);
-      else shape.lineTo(p.x, p.y);
-    });
+    pts.forEach((p, idx) => (idx === 0 ? shape.moveTo(p.x, p.y) : shape.lineTo(p.x, p.y)));
   }
   shape.closePath();
   const depth = heightMm * MM_TO_SCENE;
@@ -284,9 +207,6 @@ function buildLatheGeometry(points2d: [number, number][], angleDeg: number): THR
   return new THREE.LatheGeometry(pts, 40, 0, angleDeg * DEG2RAD);
 }
 
-/**
- * Smooth telephoto camera rig with zoom +/- imperative actions and AcreOS-style framing.
- */
 function CameraRig({
   preset,
   nonce,
@@ -355,7 +275,7 @@ function CameraRig({
   return null;
 }
 
-interface InteractiveVehicleState {
+interface VehicleMotionRef {
   x: number;
   z: number;
   heading: number;
@@ -365,12 +285,14 @@ interface InteractiveVehicleState {
 }
 
 /**
- * Interactive Digital-Twin Part Mesh:
- * Supports smooth Explode, wheel rolling, front-wheel steering, canopy lifting,
- * lid opening, rotor spinning, hover highlight, and real emissive glow (lamp/headlights/beacons)!
+ * Universal Interaction-Driven Part Mesh:
+ * Executes ONLY the AI-authored interactions that explicitly target this part key!
  */
-function InteractivePartMesh({
+function DynamicInteractivePart({
   item,
+  interactions,
+  boolState,
+  numState,
   explodeRatio,
   meshColor,
   pbr,
@@ -378,12 +300,6 @@ function InteractivePartMesh({
   isHovered,
   renderMode,
   clippingPlanes,
-  lampOn,
-  lampBrightness,
-  headlightsOn,
-  canopyOpen,
-  lidOpen,
-  rotorsSpinning,
   vehicleRef,
   onSelect,
   onHover,
@@ -391,12 +307,13 @@ function InteractivePartMesh({
   item: {
     name: string;
     label: string;
-    role: PartRole;
-    isFront: boolean;
     geometry: THREE.BufferGeometry;
     centerMm: THREE.Vector3;
     explodeVecMm: [number, number, number];
   };
+  interactions: ObjectInteraction[];
+  boolState: Record<string, boolean>;
+  numState: Record<string, number>;
   explodeRatio: number;
   meshColor: string | THREE.Color;
   pbr: ReturnType<typeof materialPbrProps>;
@@ -404,113 +321,148 @@ function InteractivePartMesh({
   isHovered: boolean;
   renderMode: ViewportRenderMode;
   clippingPlanes: THREE.Plane[];
-  lampOn: boolean;
-  lampBrightness: number;
-  headlightsOn: boolean;
-  canopyOpen: boolean;
-  lidOpen: boolean;
-  rotorsSpinning: boolean;
-  vehicleRef: React.MutableRefObject<InteractiveVehicleState>;
+  vehicleRef: React.MutableRefObject<VehicleMotionRef>;
   onSelect: () => void;
   onHover: (hovered: boolean) => void;
 }) {
   const pivotRef = useRef<THREE.Group | null>(null);
   const spinRef = useRef<THREE.Group | null>(null);
   const matRef = useRef<THREE.MeshPhysicalMaterial | null>(null);
-  const localSpin = useRef(0);
+  const continuousSpinRef = useRef(0);
 
-  // Recenter geometry around its own local pivot (in CAD mm space) so wheels, rotors, steering, and gears spin around their TRUE center!
   const centeredGeom = useMemo(() => {
     const g = item.geometry.clone();
     g.translate(-item.centerMm.x, -item.centerMm.y, -item.centerMm.z);
     return g;
   }, [item.geometry, item.centerMm]);
 
-  useEffect(() => {
-    return () => {
-      centeredGeom.dispose();
+  useEffect(() => () => centeredGeom.dispose(), [centeredGeom]);
+
+  // Pre-match ONLY interactions that explicitly reference this part's key
+  const matched = useMemo(() => {
+    const k = item.name;
+    const lights = interactions.filter(
+      (ix): ix is Extract<ObjectInteraction, { type: "light" }> =>
+        ix.type === "light" && ix.target_keys.includes(k)
+    );
+    const slides = interactions.filter(
+      (ix): ix is Extract<ObjectInteraction, { type: "slide" }> =>
+        ix.type === "slide" && ix.target_keys.includes(k)
+    );
+    const rotates = interactions.filter(
+      (ix): ix is Extract<ObjectInteraction, { type: "rotate" }> =>
+        ix.type === "rotate" && ix.target_keys.includes(k)
+    );
+    const drive = interactions.find(
+      (ix): ix is Extract<ObjectInteraction, { type: "drive" }> =>
+        ix.type === "drive" &&
+        (ix.wheel_keys.includes(k) ||
+          ix.front_wheel_keys.includes(k) ||
+          ix.steering_keys.includes(k) ||
+          ix.crank_keys.includes(k))
+    );
+    return {
+      lights,
+      slides,
+      rotates,
+      isWheel: Boolean(drive?.wheel_keys.includes(k)),
+      isFrontWheel: Boolean(drive?.front_wheel_keys.includes(k)),
+      isSteering: Boolean(drive?.steering_keys.includes(k)),
+      isCrank: Boolean(drive?.crank_keys.includes(k)),
     };
-  }, [centeredGeom]);
+  }, [interactions, item.name]);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
     if (!pivotRef.current || !spinRef.current) return;
 
-    // 1. Base CAD center + explode offset + interactive open/lift offset
     let tx = item.centerMm.x + item.explodeVecMm[0] * explodeRatio;
     let ty = item.centerMm.y + item.explodeVecMm[1] * explodeRatio;
     let tz = item.centerMm.z + item.explodeVecMm[2] * explodeRatio;
+    let rotX = 0;
+    let rotY = 0;
+    let rotZ = 0;
 
-    let targetRotX = 0;
-    let targetRotY = 0;
-    let targetRotZ = 0;
-
-    if (item.role === "canopy" && canopyOpen) {
-      tz += 34;
-      tx -= 8;
-      targetRotY = -0.32;
+    // 1. Slide interactions (open lid, open canopy/cabin, pull drawer)
+    for (const sl of matched.slides) {
+      if (boolState[sl.id]) {
+        tx += sl.offset_mm[0];
+        ty += sl.offset_mm[1];
+        tz += sl.offset_mm[2];
+        rotX += sl.tilt_deg[0] * DEG2RAD;
+        rotY += sl.tilt_deg[1] * DEG2RAD;
+        rotZ += sl.tilt_deg[2] * DEG2RAD;
+      }
     }
-    if (item.role === "lid" && lidOpen) {
-      tz += 42;
-      targetRotY = -0.18;
+
+    // 2. Rotate interactions (angle slider OR continuous spinning blades/rotors/gears)
+    let spinX = 0;
+    let spinY = 0;
+    let spinZ = 0;
+    for (const rot of matched.rotates) {
+      if (rot.continuous) {
+        if (boolState[rot.id]) {
+          const radPerSec = (rot.rpm * 2 * Math.PI) / 60;
+          continuousSpinRef.current += dt * Math.min(radPerSec, 38);
+        }
+        if (rot.axis === "X") spinX += continuousSpinRef.current;
+        else if (rot.axis === "Y") spinY += continuousSpinRef.current;
+        else spinZ += continuousSpinRef.current;
+      } else {
+        const angleRad = (numState[rot.id] ?? 0) * DEG2RAD;
+        if (rot.axis === "X") rotX += angleRad;
+        else if (rot.axis === "Y") rotY += angleRad;
+        else rotZ += angleRad;
+      }
+    }
+
+    // 3. Drive interactions (ONLY for vehicles that explicitly declare a drive interaction!)
+    if (matched.isWheel) {
+      if (matched.isFrontWheel) rotZ += vehicleRef.current.steerRad;
+      spinY += vehicleRef.current.wheelAngle;
+    }
+    if (matched.isSteering) {
+      if (/handlebar|fork/.test(item.name.toLowerCase())) {
+        rotZ += vehicleRef.current.steerRad;
+      } else {
+        rotX += vehicleRef.current.steerRad * 2.1;
+      }
+    }
+    if (matched.isCrank) {
+      spinY += vehicleRef.current.wheelAngle * 0.65;
     }
 
     const alpha = Math.min(1, dt * 8);
     pivotRef.current.position.x = THREE.MathUtils.lerp(pivotRef.current.position.x, tx, alpha);
     pivotRef.current.position.y = THREE.MathUtils.lerp(pivotRef.current.position.y, ty, alpha);
     pivotRef.current.position.z = THREE.MathUtils.lerp(pivotRef.current.position.z, tz, alpha);
+    pivotRef.current.rotation.x = THREE.MathUtils.lerp(pivotRef.current.rotation.x, rotX, alpha);
+    pivotRef.current.rotation.y = THREE.MathUtils.lerp(pivotRef.current.rotation.y, rotY, alpha);
+    pivotRef.current.rotation.z = THREE.MathUtils.lerp(pivotRef.current.rotation.z, rotZ, alpha);
 
-    // 2. Live mechanical animations (wheel spin, steering turn, rotors, crank, gears)
-    if (item.role === "wheel") {
-      // Front wheels steer around CAD Z axis; all wheels roll around CAD Y axis
-      targetRotZ = item.isFront ? vehicleRef.current.steerRad : 0;
-      spinRef.current.rotation.y = vehicleRef.current.wheelAngle;
-    } else if (item.role === "steering") {
-      // Steering wheel / handlebar rotates interactively with steer angle
-      if (/handlebar|fork/.test(item.name.toLowerCase())) {
-        targetRotZ = vehicleRef.current.steerRad;
+    spinRef.current.rotation.set(spinX, spinY, spinZ);
+
+    // 4. Pulsing beacon / dynamic emissive light update
+    if (matRef.current) {
+      const activeLight = matched.lights.find((l) => boolState[l.id] ?? l.default_on);
+      if (activeLight) {
+        const level = activeLight.dimmable ? (numState[activeLight.id] ?? 0.85) : 1.0;
+        const pulseMul = activeLight.pulse
+          ? 0.55 + 0.45 * Math.sin(state.clock.elapsedTime * 7)
+          : 1.0;
+        matRef.current.emissiveIntensity = (1.1 + level * 2.4) * pulseMul;
       } else {
-        targetRotX = vehicleRef.current.steerRad * 2.1;
+        matRef.current.emissiveIntensity = isHovered && !isSelected ? 0.35 : 0;
       }
-    } else if (item.role === "crank") {
-      spinRef.current.rotation.y = vehicleRef.current.wheelAngle * 0.65;
-    } else if (item.role === "rotor" && rotorsSpinning) {
-      localSpin.current += dt * 32;
-      spinRef.current.rotation.z = localSpin.current;
-    } else if (item.role === "gear" && (rotorsSpinning || vehicleRef.current.speed !== 0)) {
-      localSpin.current += dt * 4.5;
-      spinRef.current.rotation.z = localSpin.current;
-    }
-
-    pivotRef.current.rotation.x = THREE.MathUtils.lerp(pivotRef.current.rotation.x, targetRotX, alpha);
-    pivotRef.current.rotation.y = THREE.MathUtils.lerp(pivotRef.current.rotation.y, targetRotY, alpha);
-    pivotRef.current.rotation.z = THREE.MathUtils.lerp(pivotRef.current.rotation.z, targetRotZ, alpha);
-
-    // 3. Dynamic glowing beacon / emissive feedback
-    if (matRef.current && item.role === "beacon") {
-      const pulse = headlightsOn ? 0.6 + 0.4 * Math.sin(state.clock.elapsedTime * 7) : 0;
-      matRef.current.emissiveIntensity = pulse * 2.2;
     }
   });
 
-  // Emissive color & intensity for active lights
-  const emissive = useMemo(() => {
-    if (item.role === "lamp_lens" && lampOn) return "#FFF2D6";
-    if (item.role === "headlight" && headlightsOn) return "#FFF7E2";
-    if (item.role === "taillight" && headlightsOn) return "#FF2B2B";
-    if (item.role === "beacon" && headlightsOn) return "#FF8C1A";
-    if (isHovered && !isSelected) return "#382218";
-    return "#000000";
-  }, [item.role, lampOn, headlightsOn, isHovered, isSelected]);
-
-  const emissiveIntensity = useMemo(() => {
-    if (item.role === "lamp_lens" && lampOn) return 1.2 + lampBrightness * 2.6;
-    if (item.role === "headlight" && headlightsOn) return 2.8;
-    if (item.role === "taillight" && headlightsOn) return 2.2;
-    if (item.role === "beacon" && headlightsOn) return 1.8;
-    if (isHovered && !isSelected) return 0.35;
-    return 0;
-  }, [item.role, lampOn, lampBrightness, headlightsOn, isHovered, isSelected]);
+  const activeLight = matched.lights.find((l) => boolState[l.id] ?? l.default_on);
+  const emissiveHex = activeLight
+    ? activeLight.color
+    : isHovered && !isSelected
+      ? "#382218"
+      : "#000000";
 
   return (
     <group ref={pivotRef} position={[item.centerMm.x, item.centerMm.y, item.centerMm.z]}>
@@ -537,8 +489,8 @@ function InteractivePartMesh({
           <meshPhysicalMaterial
             ref={matRef}
             color={meshColor}
-            emissive={emissive}
-            emissiveIntensity={emissiveIntensity}
+            emissive={emissiveHex}
+            emissiveIntensity={activeLight ? 2.4 : isHovered && !isSelected ? 0.35 : 0}
             metalness={pbr.metalness}
             roughness={pbr.roughness}
             clearcoat={pbr.clearcoat}
@@ -564,20 +516,16 @@ function InteractivePartMesh({
   );
 }
 
-/**
- * Interactive Digital-Twin Assembly: drives vehicles with WASD/Cruise, projects real lamp
- * and headlight beams onto the floor, hovers drones, and animates every sub-part!
- */
 function RealGlbAssembly({
   glbUrl,
   clippingPlanes,
-  capabilities,
+  interactions,
   keysPressedRef,
   onHoverChange,
 }: {
   glbUrl: string;
   clippingPlanes: THREE.Plane[];
-  capabilities: DetectedCapabilities;
+  interactions: ObjectInteraction[];
   keysPressedRef: React.MutableRefObject<Set<string>>;
   onHoverChange: (part: { key: string; label: string } | null) => void;
 }) {
@@ -588,19 +536,13 @@ function RealGlbAssembly({
   const renderMode = useWorkspaceStore((s) => s.renderMode);
   const explodeRatio = useWorkspaceStore((s) => s.explodeRatio);
   const turntableEnabled = useWorkspaceStore((s) => s.turntableEnabled);
-  const lampOn = useWorkspaceStore((s) => s.lampOn);
-  const lampBrightness = useWorkspaceStore((s) => s.lampBrightness);
-  const headlightsOn = useWorkspaceStore((s) => s.headlightsOn);
-  const canopyOpen = useWorkspaceStore((s) => s.canopyOpen);
-  const lidOpen = useWorkspaceStore((s) => s.lidOpen);
-  const driveActive = useWorkspaceStore((s) => s.driveActive);
-  const steerAngleDeg = useWorkspaceStore((s) => s.steerAngleDeg);
-  const rotorsSpinning = useWorkspaceStore((s) => s.rotorsSpinning);
+  const boolState = useWorkspaceStore((s) => s.interactionBoolState);
+  const numState = useWorkspaceStore((s) => s.interactionNumState);
   const selectComponent = useWorkspaceStore((s) => s.selectComponent);
 
   const [hoveredKey, setHoveredKey] = useState<string | null>(null);
   const rootGroupRef = useRef<THREE.Group | null>(null);
-  const vehicleRef = useRef<InteractiveVehicleState>({
+  const vehicleRef = useRef<VehicleMotionRef>({
     x: 0,
     z: 0,
     heading: 0,
@@ -609,12 +551,22 @@ function RealGlbAssembly({
     steerRad: 0,
   });
 
-  // Reset drive transform when user toggles drive off or switches model
-  useEffect(() => {
-    if (!driveActive) {
-      vehicleRef.current.speed = 0;
-    }
-  }, [driveActive]);
+  const driveInteraction = useMemo(
+    () =>
+      interactions.find(
+        (ix): ix is Extract<ObjectInteraction, { type: "drive" }> => ix.type === "drive"
+      ) ?? null,
+    [interactions]
+  );
+
+  const hoverInteraction = useMemo(
+    () =>
+      interactions.find(
+        (ix): ix is Extract<ObjectInteraction, { type: "rotate" }> =>
+          ix.type === "rotate" && ix.continuous && ix.hover_lift_mm > 0
+      ) ?? null,
+    [interactions]
+  );
 
   useEffect(() => {
     vehicleRef.current = { x: 0, z: 0, heading: 0, speed: 0, wheelAngle: 0, steerRad: 0 };
@@ -636,11 +588,10 @@ function RealGlbAssembly({
     return map;
   }, [cadIr]);
 
-  const { items, lampAnchor, frontAnchor, wheelRadiusMm } = useMemo(() => {
+  const { items, partCenterMap, wheelRadiusMm } = useMemo(() => {
     const raw: Array<{
       name: string;
       label: string;
-      role: PartRole;
       geometry: THREE.BufferGeometry;
       color: THREE.Color;
       centerMm: THREE.Vector3;
@@ -662,7 +613,6 @@ function RealGlbAssembly({
         raw.push({
           name: key,
           label,
-          role: classifyPartRole(key, label),
           geometry: mesh.geometry,
           color: mat?.color ? mat.color.clone() : new THREE.Color("#D8D9D5"),
           centerMm,
@@ -674,12 +624,18 @@ function RealGlbAssembly({
     const asmCenter = globalBox.getCenter(new THREE.Vector3());
     const asmSize = globalBox.getSize(new THREE.Vector3());
     const maxSpan = Math.max(asmSize.x, asmSize.y, asmSize.z, 40);
-
-    let foundLamp: [number, number, number] | null = null;
-    let avgWheelR = 16.5;
+    const centers = new Map<string, [number, number, number]>();
     const wheelRadii: number[] = [];
 
     const processed = raw.map((item, idx) => {
+      centers.set(item.name, [
+        item.centerMm.x * MM_TO_SCENE,
+        item.centerMm.z * MM_TO_SCENE,
+        -item.centerMm.y * MM_TO_SCENE,
+      ]);
+      if (driveInteraction?.wheel_keys.includes(item.name)) {
+        wheelRadii.push(Math.max(8, item.sizeMm.z * 0.5));
+      }
       const dir = item.centerMm.clone().sub(asmCenter);
       const dist = dir.length();
       let explodeVecMm: [number, number, number];
@@ -691,49 +647,16 @@ function RealGlbAssembly({
         const zBoost = item.centerMm.z > asmCenter.z ? maxSpan * 0.24 : 0;
         explodeVecMm = [norm.x * mag, norm.y * mag, norm.z * mag + zBoost + (idx % 3) * 1.5];
       }
-
-      if (item.role === "lamp_lens") {
-        // Convert CAD mm to Three.js scene coords
-        foundLamp = [
-          item.centerMm.x * MM_TO_SCENE,
-          (item.centerMm.z - 4) * MM_TO_SCENE,
-          -item.centerMm.y * MM_TO_SCENE,
-        ];
-      }
-      if (item.role === "wheel") {
-        wheelRadii.push(Math.max(8, item.sizeMm.z * 0.5));
-      }
-
-      return {
-        ...item,
-        isFront: item.centerMm.x > asmCenter.x + maxSpan * 0.06,
-        explodeVecMm,
-      };
+      return { ...item, explodeVecMm };
     });
 
-    if (wheelRadii.length > 0) {
-      avgWheelR = wheelRadii.reduce((a, b) => a + b, 0) / wheelRadii.length;
-    }
+    const avgR =
+      wheelRadii.length > 0
+        ? wheelRadii.reduce((a, b) => a + b, 0) / wheelRadii.length
+        : 16.5;
 
-    const frontPos: [number, number, number] = [
-      (globalBox.max.x + 6) * MM_TO_SCENE,
-      Math.max(0.18, (globalBox.min.z + asmSize.z * 0.36) * MM_TO_SCENE),
-      0,
-    ];
-
-    const fallbackLamp: [number, number, number] = [
-      asmCenter.x * MM_TO_SCENE,
-      Math.max(0.6, (globalBox.max.z - 12) * MM_TO_SCENE),
-      -asmCenter.y * MM_TO_SCENE,
-    ];
-
-    return {
-      items: processed,
-      lampAnchor: foundLamp ?? fallbackLamp,
-      frontAnchor: frontPos,
-      wheelRadiusMm: avgWheelR,
-    };
-  }, [gltf.scene, componentStyles]);
+    return { items: processed, partCenterMap: centers, wheelRadiusMm: avgR };
+  }, [gltf.scene, componentStyles, driveInteraction]);
 
   useFrame((state, delta) => {
     const dt = Math.min(delta, 0.05);
@@ -741,97 +664,100 @@ function RealGlbAssembly({
 
     const v = vehicleRef.current;
     const keys = keysPressedRef.current;
+    const isDriving = driveInteraction ? Boolean(boolState[driveInteraction.id]) : false;
 
-    // 1. Live Vehicle Steering + Driving (WASD / Arrow Keys OR Cruise Drive button!)
-    const steerInput =
-      (keys.has("a") || keys.has("arrowleft") ? 1 : 0) -
-      (keys.has("d") || keys.has("arrowright") ? 1 : 0);
-    const desiredSteerDeg = steerInput !== 0 ? steerInput * 26 : steerAngleDeg;
-    v.steerRad = THREE.MathUtils.lerp(v.steerRad, desiredSteerDeg * DEG2RAD, Math.min(1, dt * 10));
+    if (driveInteraction) {
+      const steerInput =
+        (keys.has("a") || keys.has("arrowleft") ? 1 : 0) -
+        (keys.has("d") || keys.has("arrowright") ? 1 : 0);
+      const sliderSteer = numState[driveInteraction.id] ?? 0;
+      const desiredDeg =
+        steerInput !== 0 ? steerInput * driveInteraction.max_steer_deg : sliderSteer;
+      v.steerRad = THREE.MathUtils.lerp(v.steerRad, desiredDeg * DEG2RAD, Math.min(1, dt * 10));
 
-    const throttle =
-      (keys.has("w") || keys.has("arrowup") ? 1 : 0) -
-      (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
+      const throttle =
+        (keys.has("w") || keys.has("arrowup") ? 1 : 0) -
+        (keys.has("s") || keys.has("arrowdown") ? 1 : 0);
 
-    if (capabilities.isVehicle && (driveActive || throttle !== 0)) {
-      const targetSpeed = throttle !== 0 ? throttle * 1.45 : driveActive ? 0.95 : 0;
-      v.speed = THREE.MathUtils.lerp(v.speed, targetSpeed, Math.min(1, dt * 5));
-      if (Math.abs(v.speed) > 0.005) {
-        // Turn vehicle cleanly along its steering arc
-        v.heading += v.speed * Math.tan(v.steerRad) * dt * 1.15;
-        // CAD +X maps to Three.js +X at heading=0
-        v.x += Math.cos(v.heading) * v.speed * dt;
-        v.z -= Math.sin(v.heading) * v.speed * dt;
-        // Soft arena boundary wrap/clamp so vehicle stays in studio spotlight
-        const limit = 3.8;
-        if (Math.hypot(v.x, v.z) > limit) {
-          v.heading += Math.PI * 0.65 * dt;
-          v.x = THREE.MathUtils.clamp(v.x, -limit, limit);
-          v.z = THREE.MathUtils.clamp(v.z, -limit, limit);
+      if (isDriving || throttle !== 0) {
+        const targetSpeed = throttle !== 0 ? throttle * 1.45 : isDriving ? 0.95 : 0;
+        v.speed = THREE.MathUtils.lerp(v.speed, targetSpeed, Math.min(1, dt * 5));
+        if (Math.abs(v.speed) > 0.005) {
+          v.heading += v.speed * Math.tan(v.steerRad) * dt * 1.15;
+          v.x += Math.cos(v.heading) * v.speed * dt;
+          v.z -= Math.sin(v.heading) * v.speed * dt;
+          const limit = 3.8;
+          if (Math.hypot(v.x, v.z) > limit) {
+            v.heading += Math.PI * 0.65 * dt;
+            v.x = THREE.MathUtils.clamp(v.x, -limit, limit);
+            v.z = THREE.MathUtils.clamp(v.z, -limit, limit);
+          }
+          const rScene = Math.max(0.08, wheelRadiusMm * MM_TO_SCENE);
+          v.wheelAngle += (v.speed / rScene) * dt;
         }
-        // Physically accurate wheel roll (v / radius)
-        const rScene = Math.max(0.08, wheelRadiusMm * MM_TO_SCENE);
-        v.wheelAngle += (v.speed / rScene) * dt;
+        rootGroupRef.current.position.x = v.x;
+        rootGroupRef.current.position.z = v.z;
+        rootGroupRef.current.rotation.y = v.heading;
+      } else {
+        v.speed = 0;
+        v.x = THREE.MathUtils.lerp(v.x, 0, Math.min(1, dt * 4));
+        v.z = THREE.MathUtils.lerp(v.z, 0, Math.min(1, dt * 4));
+        rootGroupRef.current.position.x = v.x;
+        rootGroupRef.current.position.z = v.z;
+        if (turntableEnabled) rootGroupRef.current.rotation.y += dt * 0.42;
       }
-      rootGroupRef.current.position.x = v.x;
-      rootGroupRef.current.position.z = v.z;
-      rootGroupRef.current.rotation.y = v.heading;
-    } else if (!driveActive && throttle === 0) {
-      // Smoothly return to studio center when Drive is toggled off
-      v.x = THREE.MathUtils.lerp(v.x, 0, Math.min(1, dt * 4));
-      v.z = THREE.MathUtils.lerp(v.z, 0, Math.min(1, dt * 4));
-      rootGroupRef.current.position.x = v.x;
-      rootGroupRef.current.position.z = v.z;
-
-      if (turntableEnabled) {
-        rootGroupRef.current.rotation.y += dt * 0.42;
-      }
+    } else if (turntableEnabled) {
+      rootGroupRef.current.rotation.y += dt * 0.42;
     }
 
-    // 2. Drone Hover Lift when Rotors are Spinning!
-    const targetHoverY =
-      capabilities.hasRotors && rotorsSpinning
-        ? 0.55 + Math.sin(state.clock.elapsedTime * 3.2) * 0.06
+    // Hover lift ONLY when an explicit hover interaction is active (e.g. Drone!)
+    const hoverActive = hoverInteraction ? Boolean(boolState[hoverInteraction.id]) : false;
+    const targetY =
+      hoverActive && hoverInteraction
+        ? hoverInteraction.hover_lift_mm * MM_TO_SCENE +
+          Math.sin(state.clock.elapsedTime * 3.2) * 0.05
         : 0;
     rootGroupRef.current.position.y = THREE.MathUtils.lerp(
       rootGroupRef.current.position.y,
-      targetHoverY,
+      targetY,
       Math.min(1, dt * 4)
     );
   });
 
+  // Active light beams authored for this exact object
+  const activeLightBeams = useMemo(() => {
+    return interactions
+      .filter((ix): ix is Extract<ObjectInteraction, { type: "light" }> => ix.type === "light")
+      .filter((ix) => (boolState[ix.id] ?? ix.default_on) && ix.cast_beam)
+      .map((ix) => {
+        const pos = partCenterMap.get(ix.target_keys[0]) ?? [0, 1.2, 0];
+        const level = ix.dimmable ? (numState[ix.id] ?? 0.85) : 0.85;
+        return { id: ix.id, pos, color: ix.color, level, dimmable: ix.dimmable };
+      });
+  }, [interactions, boolState, numState, partCenterMap]);
+
   return (
     <group ref={rootGroupRef}>
-      {/* Live Functional Desk Lamp Light Beam */}
-      {capabilities.isLamp && lampOn && (
-        <group position={lampAnchor}>
+      {activeLightBeams.map((beam) => (
+        <group key={beam.id} position={beam.pos}>
           <pointLight
-            color="#FFE8C2"
-            intensity={3.5 * lampBrightness}
+            color={beam.color}
+            intensity={(beam.dimmable ? 3.8 : 2.6) * beam.level}
             distance={6.5}
             decay={2}
           />
-          <spotLight
-            color="#FFF0D4"
-            intensity={6.0 * lampBrightness}
-            angle={0.82}
-            penumbra={0.65}
-            distance={8}
-            position={[0, 0.04, 0]}
-          />
+          {beam.dimmable && (
+            <spotLight
+              color={beam.color}
+              intensity={6.2 * beam.level}
+              angle={0.85}
+              penumbra={0.65}
+              distance={8}
+              position={[0, 0.03, 0]}
+            />
+          )}
         </group>
-      )}
-
-      {/* Live Vehicle Forward Headlight Glow */}
-      {capabilities.isVehicle && capabilities.hasHeadlights && headlightsOn && (
-        <pointLight
-          position={[frontAnchor[0] + 0.12, frontAnchor[1], 0]}
-          color="#FFF5DE"
-          intensity={2.4}
-          distance={4.2}
-          decay={2}
-        />
-      )}
+      ))}
 
       <group rotation={[-Math.PI / 2, 0, 0]} scale={[MM_TO_SCENE, MM_TO_SCENE, MM_TO_SCENE]}>
         {items.map((item, idx) => {
@@ -843,9 +769,12 @@ function RealGlbAssembly({
           const meshColor = style?.colorHex ?? item.color;
 
           return (
-            <InteractivePartMesh
+            <DynamicInteractivePart
               key={`${item.name}-${idx}`}
               item={item}
+              interactions={interactions}
+              boolState={boolState}
+              numState={numState}
               explodeRatio={explodeRatio}
               meshColor={meshColor}
               pbr={pbr}
@@ -853,12 +782,6 @@ function RealGlbAssembly({
               isHovered={hoveredKey === item.name}
               renderMode={renderMode}
               clippingPlanes={clippingPlanes}
-              lampOn={lampOn}
-              lampBrightness={lampBrightness}
-              headlightsOn={headlightsOn}
-              canopyOpen={canopyOpen}
-              lidOpen={lidOpen}
-              rotorsSpinning={rotorsSpinning}
               vehicleRef={vehicleRef}
               onSelect={() => selectComponent(item.name)}
               onHover={(hov) => {
@@ -1156,6 +1079,9 @@ function DimensionOverlay({
 export function CadViewport() {
   const cadIr = useWorkspaceStore((s) => s.cadIr);
   const glbDataUrl = useWorkspaceStore((s) => s.glbDataUrl);
+  const objectInteractions = useWorkspaceStore((s) => s.objectInteractions);
+  const boolState = useWorkspaceStore((s) => s.interactionBoolState);
+  const numState = useWorkspaceStore((s) => s.interactionNumState);
   const studioMode = useWorkspaceStore((s) => s.studioMode);
   const viewportTheme = useWorkspaceStore((s) => s.viewportTheme);
   const renderMode = useWorkspaceStore((s) => s.renderMode);
@@ -1172,16 +1098,6 @@ export function CadViewport() {
   const boundingBoxMm = useWorkspaceStore((s) => s.boundingBoxMm);
   const stepRoundtripVerified = useWorkspaceStore((s) => s.stepRoundtripVerified);
 
-  // Interactive Digital-Twin State
-  const lampOn = useWorkspaceStore((s) => s.lampOn);
-  const lampBrightness = useWorkspaceStore((s) => s.lampBrightness);
-  const headlightsOn = useWorkspaceStore((s) => s.headlightsOn);
-  const canopyOpen = useWorkspaceStore((s) => s.canopyOpen);
-  const lidOpen = useWorkspaceStore((s) => s.lidOpen);
-  const driveActive = useWorkspaceStore((s) => s.driveActive);
-  const steerAngleDeg = useWorkspaceStore((s) => s.steerAngleDeg);
-  const rotorsSpinning = useWorkspaceStore((s) => s.rotorsSpinning);
-
   const setViewportTheme = useWorkspaceStore((s) => s.setViewportTheme);
   const setRenderMode = useWorkspaceStore((s) => s.setRenderMode);
   const triggerCameraPreset = useWorkspaceStore((s) => s.triggerCameraPreset);
@@ -1194,15 +1110,8 @@ export function CadViewport() {
   const setExplodeRatio = useWorkspaceStore((s) => s.setExplodeRatio);
   const toggleTurntable = useWorkspaceStore((s) => s.toggleTurntable);
   const updateComponentAppearance = useWorkspaceStore((s) => s.updateComponentAppearance);
-
-  const toggleLamp = useWorkspaceStore((s) => s.toggleLamp);
-  const setLampBrightness = useWorkspaceStore((s) => s.setLampBrightness);
-  const toggleHeadlights = useWorkspaceStore((s) => s.toggleHeadlights);
-  const toggleCanopyOpen = useWorkspaceStore((s) => s.toggleCanopyOpen);
-  const toggleLidOpen = useWorkspaceStore((s) => s.toggleLidOpen);
-  const toggleDriveActive = useWorkspaceStore((s) => s.toggleDriveActive);
-  const setSteerAngleDeg = useWorkspaceStore((s) => s.setSteerAngleDeg);
-  const toggleRotorsSpinning = useWorkspaceStore((s) => s.toggleRotorsSpinning);
+  const toggleInteractionBool = useWorkspaceStore((s) => s.toggleInteractionBool);
+  const setInteractionNum = useWorkspaceStore((s) => s.setInteractionNum);
 
   const controlsRef = useRef<OrbitControlsImpl | null>(null);
   const canvasHostRef = useRef<HTMLDivElement | null>(null);
@@ -1214,12 +1123,35 @@ export function CadViewport() {
 
   const isDark = viewportTheme === "dark";
   const selectedComp = cadIr?.components.find((c) => c.component_key === selectedKey) ?? null;
-  const capabilities = useMemo(() => detectCapabilities(cadIr), [cadIr]);
   const hasModel = Boolean(cadIr || glbDataUrl);
 
-  // Live WASD / Arrow-Key driving listener when a vehicle is loaded
+  // Use AI-authored object-specific interactions when present; otherwise safe category-guarded fallback
+  const activeInteractions: ObjectInteraction[] = useMemo(() => {
+    if (!cadIr) return [];
+    if (objectInteractions.length > 0) return objectInteractions;
+    return inferFallbackInteractions(cadIr.product_name, cadIr.category, cadIr.components);
+  }, [cadIr, objectInteractions]);
+
+  const driveInteraction = useMemo(
+    () =>
+      activeInteractions.find(
+        (ix): ix is Extract<ObjectInteraction, { type: "drive" }> => ix.type === "drive"
+      ) ?? null,
+    [activeInteractions]
+  );
+
+  // Only dim ambient light slightly when a dimmable lamp beam is actively ON in dark mode
+  const hasActiveDimmableLamp = useMemo(
+    () =>
+      activeInteractions.some(
+        (ix) => ix.type === "light" && ix.dimmable && (boolState[ix.id] ?? ix.default_on)
+      ),
+    [activeInteractions, boolState]
+  );
+
+  // Register WASD / Arrow driving ONLY when this exact object actually has a `drive` interaction!
   useEffect(() => {
-    if (!capabilities.isVehicle) return;
+    if (!driveInteraction) return;
     function onKeyDown(e: KeyboardEvent) {
       const target = e.target as HTMLElement | null;
       if (
@@ -1245,7 +1177,7 @@ export function CadViewport() {
       window.removeEventListener("keyup", onKeyUp);
       keysPressedRef.current.clear();
     };
-  }, [capabilities.isVehicle]);
+  }, [driveInteraction]);
 
   const clippingPlanes = useMemo(() => {
     if (!sectionEnabled) return [];
@@ -1270,7 +1202,7 @@ export function CadViewport() {
       setSnapFeedback(true);
       setTimeout(() => setSnapFeedback(false), 1800);
     } catch {
-      // ignore snapshot failure
+      // ignore
     }
   }
 
@@ -1280,24 +1212,84 @@ export function CadViewport() {
     triggerCameraPreset(order[(idx + 1) % order.length]);
   }
 
-  // Live status readout for AcreOS-style bottom-left object card
-  const liveStatusText = driveActive
-    ? "Driving (WASD / Steer)"
-    : rotorsSpinning
-      ? "Rotors Active"
-      : capabilities.isLamp
-        ? lampOn
-          ? `Lamp ON · ${Math.round(lampBrightness * 100)}%`
-          : "Lamp OFF"
-        : explodeRatio > 0
-          ? `Exploded ${Math.round(explodeRatio * 100)}%`
-          : canopyOpen
-            ? "Interior Open"
-            : lidOpen
-              ? "Lid Open"
-              : stepRoundtripVerified
-                ? "Verified 3D Solid"
-                : "Interactive Ready";
+  // Contextual sliders for THIS exact object (dimmable light, active steering, angle sliders, explode, cutaway)
+  const interactiveSliders = useMemo(() => {
+    const sliders: Array<{
+      id: string;
+      label: string;
+      value: number;
+      display: string;
+      min: number;
+      max: number;
+      step: number;
+      hint?: string;
+    }> = [];
+    if (!glbDataUrl) return sliders;
+
+    for (const ix of activeInteractions) {
+      if (ix.type === "light" && ix.dimmable && (boolState[ix.id] ?? ix.default_on)) {
+        const val = numState[ix.id] ?? 0.85;
+        sliders.push({
+          id: ix.id,
+          label: `${ix.label} Dimmer`,
+          value: val,
+          display: `${Math.round(val * 100)}%`,
+          min: 0.15,
+          max: 1.0,
+          step: 0.05,
+        });
+      } else if (ix.type === "drive" && boolState[ix.id]) {
+        const deg = numState[ix.id] ?? 0;
+        sliders.push({
+          id: ix.id,
+          label: "Steering Angle",
+          value: deg,
+          display: deg > 0 ? `L ${deg}°` : deg < 0 ? `R ${Math.abs(deg)}°` : "STRAIGHT",
+          min: -ix.max_steer_deg,
+          max: ix.max_steer_deg,
+          step: 2,
+          hint: "Use WASD or Arrow keys to drive & steer",
+        });
+      } else if (ix.type === "rotate" && !ix.continuous) {
+        const deg = numState[ix.id] ?? 0;
+        sliders.push({
+          id: ix.id,
+          label: ix.label,
+          value: deg,
+          display: `${deg}°`,
+          min: ix.min_deg,
+          max: ix.max_deg,
+          step: 2,
+        });
+      }
+    }
+    return sliders;
+  }, [activeInteractions, boolState, numState, glbDataUrl]);
+
+  const activeStatusLabel = useMemo(() => {
+    if (driveInteraction && boolState[driveInteraction.id]) return "Driving (WASD / Steer)";
+    const activeRot = activeInteractions.find(
+      (ix) => ix.type === "rotate" && ix.continuous && boolState[ix.id]
+    );
+    if (activeRot) return `${activeRot.label} Active`;
+    const activeSlide = activeInteractions.find(
+      (ix): ix is Extract<ObjectInteraction, { type: "slide" }> =>
+        ix.type === "slide" && Boolean(boolState[ix.id])
+    );
+    if (activeSlide) return activeSlide.active_label || `${activeSlide.label} Open`;
+    const dimLamp = activeInteractions.find(
+      (ix): ix is Extract<ObjectInteraction, { type: "light" }> =>
+        ix.type === "light" && ix.dimmable
+    );
+    if (dimLamp) {
+      const isOn = boolState[dimLamp.id] ?? dimLamp.default_on;
+      return isOn
+        ? `${dimLamp.label} ON · ${Math.round((numState[dimLamp.id] ?? 0.85) * 100)}%`
+        : `${dimLamp.label} OFF`;
+    }
+    if (explodeRatio > 0) return `Exploded ${Math.round(explodeRatio * 100)}%`;
+    return stepRoundtripVerified ? "Verified 3D Solid" : "Interactive Ready";
+  }, [activeInteractions, boolState, numState, driveInteraction, explodeRatio, stepRoundtripVerified]);
 
   const surfaceBg = isDark ? "#1C2026" : "#FFFFFF";
   const surfaceBorder = isDark ? "#2F3640" : "#D8D9D5";
@@ -1310,7 +1302,6 @@ export function CadViewport() {
       className="relative w-full h-full min-h-[460px] flex flex-col select-none overflow-hidden"
       style={{ backgroundColor: isDark ? "#171A1F" : "#F5F4F0" }}
     >
-      {/* Three.js Full-Bleed Showroom Canvas (90%+ unobstructed, AcreOS-inspired!) */}
       <div ref={canvasHostRef} className="relative flex-1 w-full h-full">
         {!hasModel ? (
           <div
@@ -1328,9 +1319,9 @@ export function CadViewport() {
                 INTERACTIVE 3D SHOWROOM
               </div>
               <p className="text-sm font-medium leading-relaxed">
-                Pick a starter idea on the left or describe anything you want to build — turn
-                lamps on/off, drive &amp; steer cars or tractors, explode bikes to inspect every
-                part, and download real 3D-printable files.
+                Every product you describe gets its own tailored live controls — turn lamps on/off
+                &amp; tilt their head, drive &amp; steer cars, tractors, vans or bikes, hover
+                drones, open lids, and inspect every part.
               </p>
               <p className="text-[11px] opacity-65 font-tech">
                 DRAG: Orbit · SCROLL: Zoom · CLICK PART: Inspect &amp; Paint
@@ -1353,17 +1344,16 @@ export function CadViewport() {
           >
             <color attach="background" args={[isDark ? "#171A1F" : "#F5F4F0"]} />
 
-            {/* Warm-Key / Cool-Rim Product Photography Lighting (dimmed softly when lamp is ON in dark mode so the lamp beam shines!) */}
             <hemisphereLight
               args={[
                 "#FFFBEF",
                 isDark ? "#2A3342" : "#D7E2FF",
-                capabilities.isLamp && lampOn && isDark ? 0.28 : isDark ? 0.55 : 0.72,
+                hasActiveDimmableLamp && isDark ? 0.28 : isDark ? 0.55 : 0.72,
               ]}
             />
             <directionalLight
               position={[-5.5, 10, 6]}
-              intensity={capabilities.isLamp && lampOn && isDark ? 0.85 : 1.75}
+              intensity={hasActiveDimmableLamp && isDark ? 0.85 : 1.75}
               color="#FFF0D8"
               castShadow
               shadow-mapSize-width={2048}
@@ -1407,7 +1397,6 @@ export function CadViewport() {
               />
             </Environment>
 
-            {/* Ground plane that actually catches lamp & headlight illumination! */}
             <mesh rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.002, 0]} receiveShadow>
               <planeGeometry args={[26, 26]} />
               <meshStandardMaterial
@@ -1461,7 +1450,7 @@ export function CadViewport() {
                 <RealGlbAssembly
                   glbUrl={glbDataUrl}
                   clippingPlanes={clippingPlanes}
-                  capabilities={capabilities}
+                  interactions={activeInteractions}
                   keysPressedRef={keysPressedRef}
                   onHoverChange={setHoveredPart}
                 />
@@ -1488,9 +1477,7 @@ export function CadViewport() {
           </Canvas>
         )}
 
-        {/* ================================================================ */}
-        {/* 1. HOVER PART PILL (TOP-CENTER) — Instant Part Discovery!         */}
-        {/* ================================================================ */}
+        {/* 1. Hover Part Pill (Top-Center) */}
         {hoveredPart && (
           <div
             className="absolute top-3 left-1/2 -translate-x-1/2 px-2.5 py-1 border border-[#FF7139] text-[11px] font-tech pointer-events-none z-20"
@@ -1502,11 +1489,32 @@ export function CadViewport() {
           </div>
         )}
 
-        {/* ================================================================ */}
-        {/* 2. CONTEXTUAL SLIDERS (TOP-LEFT, ONLY WHEN ACTIVE)                */}
-        {/* ================================================================ */}
-        {hasModel && (showExplodeBar || sectionEnabled || (capabilities.isLamp && lampOn) || capabilities.isVehicle) && (
-          <div className="absolute top-3 left-3 flex flex-col gap-2 z-20 max-w-[260px]">
+        {/* 2. Object-Specific Interactive Sliders (Top-Left, ONLY for THIS object's features!) */}
+        {hasModel && (showExplodeBar || sectionEnabled || interactiveSliders.length > 0) && (
+          <div className="absolute top-3 left-3 flex flex-col gap-2 z-20 w-[235px]">
+            {interactiveSliders.map((sl) => (
+              <div
+                key={sl.id}
+                className="px-3 py-2 border text-[11px] font-tech space-y-1.5"
+                style={{ backgroundColor: surfaceBg, borderColor: surfaceBorder, color: surfaceFg }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[#FF7139] font-semibold uppercase truncate">{sl.label}</span>
+                  <span className="shrink-0">{sl.display}</span>
+                </div>
+                <input
+                  type="range"
+                  min={sl.min}
+                  max={sl.max}
+                  step={sl.step}
+                  value={sl.value}
+                  onChange={(e) => setInteractionNum(sl.id, parseFloat(e.target.value))}
+                  className="w-full accent-[#FF7139] cursor-pointer"
+                />
+                {sl.hint && <div className="text-[10px] opacity-70">{sl.hint}</div>}
+              </div>
+            ))}
+
             {showExplodeBar && glbDataUrl && (
               <div
                 className="px-3 py-2 border text-[11px] font-tech space-y-1.5"
@@ -1548,55 +1556,10 @@ export function CadViewport() {
                 />
               </div>
             )}
-
-            {capabilities.isLamp && glbDataUrl && lampOn && (
-              <div
-                className="px-3 py-2 border text-[11px] font-tech space-y-1.5"
-                style={{ backgroundColor: surfaceBg, borderColor: surfaceBorder, color: surfaceFg }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[#FF7139] font-semibold">DIMMER</span>
-                  <span>{Math.round(lampBrightness * 100)}%</span>
-                </div>
-                <input
-                  type="range"
-                  min={0.15}
-                  max={1.0}
-                  step={0.05}
-                  value={lampBrightness}
-                  onChange={(e) => setLampBrightness(parseFloat(e.target.value))}
-                  className="w-full accent-[#FF7139] cursor-pointer"
-                />
-              </div>
-            )}
-
-            {capabilities.isVehicle && glbDataUrl && driveActive && (
-              <div
-                className="px-3 py-2 border text-[11px] font-tech space-y-1.5"
-                style={{ backgroundColor: surfaceBg, borderColor: surfaceBorder, color: surfaceFg }}
-              >
-                <div className="flex items-center justify-between">
-                  <span className="text-[#FF7139] font-semibold">STEERING WHEEL</span>
-                  <span>{steerAngleDeg > 0 ? `L ${steerAngleDeg}°` : steerAngleDeg < 0 ? `R ${Math.abs(steerAngleDeg)}°` : "STRAIGHT"}</span>
-                </div>
-                <input
-                  type="range"
-                  min={-30}
-                  max={30}
-                  step={2}
-                  value={steerAngleDeg}
-                  onChange={(e) => setSteerAngleDeg(parseInt(e.target.value, 10))}
-                  className="w-full accent-[#FF7139] cursor-pointer"
-                />
-                <div className="text-[10px] opacity-70">Use WASD or Arrow keys to steer &amp; drive</div>
-              </div>
-            )}
           </div>
         )}
 
-        {/* ================================================================ */}
-        {/* 3. ACREOS-STYLE SLIM VERTICAL CAMERA RAIL (RIGHT EDGE)            */}
-        {/* ================================================================ */}
+        {/* 3. AcreOS-Style Slim Vertical Camera Rail (Right Edge) */}
         <div
           className="absolute right-3 top-1/2 -translate-y-1/2 flex flex-col border z-20"
           style={{ backgroundColor: surfaceBg, borderColor: surfaceBorder, color: surfaceFg }}
@@ -1645,10 +1608,7 @@ export function CadViewport() {
             title="Toggle floor grid"
             onClick={toggleGrid}
             className="p-2 border-t hover:text-[#FF7139] cursor-pointer"
-            style={{
-              borderColor: surfaceBorder,
-              color: showGrid ? "#FF7139" : surfaceMuted,
-            }}
+            style={{ borderColor: surfaceBorder, color: showGrid ? "#FF7139" : surfaceMuted }}
           >
             <Grid3x3 className="w-4 h-4" />
           </button>
@@ -1663,12 +1623,9 @@ export function CadViewport() {
           </button>
         </div>
 
-        {/* ================================================================ */}
-        {/* 4. UNIFIED BOTTOM DOCK (ACREOS-STYLE OBJECT CARD + PLAY BAR)      */}
-        {/* ================================================================ */}
+        {/* 4. Unified Bottom Dock (Object/Paint Card + Dynamic Per-Object Play Bar) */}
         {hasModel && (
           <div className="absolute bottom-3 left-3 right-3 flex flex-wrap items-end justify-between gap-2 pointer-events-none z-20">
-            {/* Bottom-Left: Live Object Card OR Selected Part Paint Card */}
             <div
               className="pointer-events-auto border px-3 py-2 text-xs font-tech max-w-[340px]"
               style={{
@@ -1709,19 +1666,14 @@ export function CadViewport() {
                   </div>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     {QUICK_FINISH_SWATCHES.map((sw) => {
-                      const active =
-                        selectedComp.color_hex.toLowerCase() === sw.color.toLowerCase();
+                      const active = selectedComp.color_hex.toLowerCase() === sw.color.toLowerCase();
                       return (
                         <button
                           key={sw.label}
                           type="button"
                           title={sw.label}
                           onClick={() =>
-                            updateComponentAppearance(
-                              selectedComp.component_key,
-                              sw.color,
-                              sw.material
-                            )
+                            updateComponentAppearance(selectedComp.component_key, sw.color, sw.material)
                           }
                           className="w-5 h-5 border transition-transform hover:scale-110 cursor-pointer"
                           style={{
@@ -1752,114 +1704,75 @@ export function CadViewport() {
                   </div>
                   <span className="inline-flex items-center gap-1.5 text-[10px] font-semibold shrink-0 text-[#267A61]">
                     <span className="w-2 h-2 bg-[#267A61]" />
-                    {liveStatusText}
+                    {activeStatusLabel}
                   </span>
                 </div>
               )}
             </div>
 
-            {/* Bottom-Right: Context-Aware Interactive Digital-Twin Play Bar + Compact Tools */}
+            {/* Dynamic Per-Object Interactive Buttons + Compact Showroom Tray */}
             <div className="pointer-events-auto flex flex-wrap items-center gap-1.5">
-              {/* Smart Functional Controls — appear automatically for Lamps, Vehicles, Drones & Lids! */}
-              {glbDataUrl && capabilities.isLamp && (
-                <button
-                  type="button"
-                  onClick={toggleLamp}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-tech font-semibold border cursor-pointer transition-colors"
-                  style={{
-                    backgroundColor: lampOn ? "#FF7139" : surfaceBg,
-                    borderColor: lampOn ? "#FF7139" : surfaceBorder,
-                    color: lampOn ? "#171A1F" : surfaceFg,
-                  }}
-                >
-                  <Lightbulb className="w-3.5 h-3.5" />
-                  <span>{lampOn ? "LAMP ON" : "LAMP OFF"}</span>
-                </button>
-              )}
+              {glbDataUrl &&
+                activeInteractions.map((ix) => {
+                  if (ix.type === "rotate" && !ix.continuous) {
+                    // Angle sliders live cleanly in the top-left tray; show a subtle indicator button only if zeroed
+                    return null;
+                  }
+                  const isOn =
+                    ix.type === "light"
+                      ? (boolState[ix.id] ?? ix.default_on)
+                      : Boolean(boolState[ix.id]);
+                  const label =
+                    ix.type === "light"
+                      ? `${ix.label}: ${isOn ? "ON" : "OFF"}`
+                      : ix.type === "drive"
+                        ? isOn
+                          ? "STOP"
+                          : ix.label
+                        : ix.type === "slide"
+                          ? isOn
+                            ? ix.active_label || `Close ${ix.label}`
+                            : ix.label
+                          : isOn
+                            ? `Stop ${ix.label}`
+                            : ix.label;
 
-              {glbDataUrl && capabilities.isVehicle && (
-                <>
-                  <button
-                    type="button"
-                    onClick={toggleDriveActive}
-                    className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-tech font-semibold border cursor-pointer transition-colors"
-                    style={{
-                      backgroundColor: driveActive ? "#FF7139" : surfaceBg,
-                      borderColor: driveActive ? "#FF7139" : surfaceBorder,
-                      color: driveActive ? "#171A1F" : surfaceFg,
-                    }}
-                  >
-                    {driveActive ? <Square className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
-                    <span>{driveActive ? "STOP" : capabilities.isBike ? "RIDE BIKE" : "DRIVE"}</span>
-                  </button>
-                  {capabilities.hasHeadlights && (
-                    <button
-                      type="button"
-                      title="Toggle headlights & beacons"
-                      onClick={toggleHeadlights}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-tech font-semibold border cursor-pointer"
-                      style={{
-                        backgroundColor: surfaceBg,
-                        borderColor: headlightsOn ? "#FF7139" : surfaceBorder,
-                        color: headlightsOn ? "#FF7139" : surfaceFg,
-                      }}
-                    >
+                  const icon =
+                    ix.type === "light" ? (
                       <Lightbulb className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">LIGHTS</span>
-                    </button>
-                  )}
-                  {capabilities.hasCanopy && (
+                    ) : ix.type === "drive" ? (
+                      isOn ? (
+                        <Square className="w-3.5 h-3.5" />
+                      ) : (
+                        <Play className="w-3.5 h-3.5" />
+                      )
+                    ) : ix.type === "slide" ? (
+                      <DoorOpen className="w-3.5 h-3.5" />
+                    ) : ix.type === "rotate" && ix.continuous ? (
+                      <Fan className={`w-3.5 h-3.5 ${isOn ? "animate-spin" : ""}`} />
+                    ) : (
+                      <SlidersHorizontal className="w-3.5 h-3.5" />
+                    );
+
+                  return (
                     <button
+                      key={ix.id}
                       type="button"
-                      title="Open canopy to inspect seats & steering wheel inside"
-                      onClick={toggleCanopyOpen}
-                      className="inline-flex items-center gap-1 px-2.5 py-2 text-xs font-tech font-semibold border cursor-pointer"
+                      onClick={() => toggleInteractionBool(ix.id)}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-tech font-semibold uppercase border cursor-pointer transition-colors"
                       style={{
-                        backgroundColor: surfaceBg,
-                        borderColor: canopyOpen ? "#FF7139" : surfaceBorder,
-                        color: canopyOpen ? "#FF7139" : surfaceFg,
+                        backgroundColor: isOn ? "#FF7139" : surfaceBg,
+                        borderColor: isOn ? "#FF7139" : surfaceBorder,
+                        color: isOn ? "#171A1F" : surfaceFg,
                       }}
                     >
-                      <Car className="w-3.5 h-3.5" />
-                      <span className="hidden sm:inline">{canopyOpen ? "CLOSE CAB" : "INTERIOR"}</span>
+                      {icon}
+                      <span>{label}</span>
                     </button>
-                  )}
-                </>
-              )}
+                  );
+                })}
 
-              {glbDataUrl && capabilities.hasRotors && (
-                <button
-                  type="button"
-                  onClick={toggleRotorsSpinning}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-tech font-semibold border cursor-pointer"
-                  style={{
-                    backgroundColor: rotorsSpinning ? "#FF7139" : surfaceBg,
-                    borderColor: rotorsSpinning ? "#FF7139" : surfaceBorder,
-                    color: rotorsSpinning ? "#171A1F" : surfaceFg,
-                  }}
-                >
-                  <Fan className={`w-3.5 h-3.5 ${rotorsSpinning ? "animate-spin" : ""}`} />
-                  <span>{rotorsSpinning ? "LAND" : "HOVER TEST"}</span>
-                </button>
-              )}
-
-              {glbDataUrl && capabilities.hasLid && (
-                <button
-                  type="button"
-                  onClick={toggleLidOpen}
-                  className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-tech font-semibold border cursor-pointer"
-                  style={{
-                    backgroundColor: lidOpen ? "#FF7139" : surfaceBg,
-                    borderColor: lidOpen ? "#FF7139" : surfaceBorder,
-                    color: lidOpen ? "#171A1F" : surfaceFg,
-                  }}
-                >
-                  <DoorOpen className="w-3.5 h-3.5" />
-                  <span>{lidOpen ? "CLOSE LID" : "OPEN LID"}</span>
-                </button>
-              )}
-
-              {/* Compact Square Icon-Only Showroom Tray (AcreOS style!) */}
+              {/* Compact Square Icon-Only Showroom Tray */}
               <div
                 className="inline-flex items-center border"
                 style={{ backgroundColor: surfaceBg, borderColor: surfaceBorder, color: surfaceFg }}

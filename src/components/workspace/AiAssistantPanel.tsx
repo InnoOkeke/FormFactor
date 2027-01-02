@@ -112,6 +112,7 @@ export function AiAssistantPanel({
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
   const setCadqueryScript = useWorkspaceStore((s) => s.setCadqueryScript);
+  const setObjectInteractions = useWorkspaceStore((s) => s.setObjectInteractions);
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
 
   const draftStorageKey = projectId ? `formfactor:draft:${projectId}` : null;
@@ -280,6 +281,9 @@ export function AiAssistantPanel({
         const nextScript = data.cadqueryScript;
         const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
         setCadqueryScript(nextScript);
+        if (Array.isArray(data.interactions)) {
+          setObjectInteractions(data.interactions);
+        }
         const editMsg = `Updated FormFactor Engine v3 parametric CadQuery script (${typeof data.summary === "string" ? data.summary : "applied engineering changes"}). Rebuilding B-Rep solids & DFM validation…`;
         addMessage({
           role: "assistant",
@@ -433,6 +437,9 @@ export function AiAssistantPanel({
         typeof data.category === "string" ? data.category : interpretation.category;
       const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
       setCadqueryScript(nextScript);
+      if (Array.isArray(data.interactions)) {
+        setObjectInteractions(data.interactions);
+      }
       const planMsg = `Authored FormFactor Engine v3 parametric CadQuery assembly for ${nextProductName}. Executing inside AST-verified OpenCascade B-Rep sandbox…`;
       addMessage({
         role: "assistant",

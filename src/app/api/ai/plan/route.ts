@@ -151,6 +151,7 @@ export async function POST(request: Request) {
               category: v3Res.output.category,
               summary: v3Res.output.summary,
               cadqueryScript: v3Res.output.cadquery_script,
+              interactions: v3Res.output.interactions,
               modelId: v3Res.modelId,
               requestId: guard.requestId,
             },

@@ -7,6 +7,7 @@ import type {
   ProductInterpretation,
   ValidationReportPayload,
 } from "@/lib/cad-ir/schema";
+import type { ObjectInteraction } from "@/lib/cad-ir/interactions";
 import type { CadJobStatus } from "@/lib/database.types";
 
 export type CameraPreset = "iso" | "front" | "side" | "top" | "fit";
@@ -59,6 +60,9 @@ interface WorkspaceState {
   // Core Engineering State
   cadIr: CadIrDocument | null;
   cadqueryScript: string | null;
+  objectInteractions: ObjectInteraction[];
+  interactionBoolState: Record<string, boolean>;
+  interactionNumState: Record<string, number>;
   undoStack: CadIrDocument[];
   redoStack: CadIrDocument[];
   interpretation: ProductInterpretation | null;
@@ -120,6 +124,9 @@ interface WorkspaceState {
 
   setCadIr: (doc: CadIrDocument, pushUndo?: boolean) => void;
   setCadqueryScript: (script: string | null) => void;
+  setObjectInteractions: (interactions: ObjectInteraction[]) => void;
+  toggleInteractionBool: (id: string) => void;
+  setInteractionNum: (id: string, value: number) => void;
   undo: () => void;
   redo: () => void;
 
@@ -199,6 +206,9 @@ function cloneIr(doc: CadIrDocument): CadIrDocument {
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   cadIr: null,
   cadqueryScript: null,
+  objectInteractions: [],
+  interactionBoolState: {},
+  interactionNumState: {},
   undoStack: [],
   redoStack: [],
   interpretation: null,
@@ -294,6 +304,46 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     })),
 
   setCadqueryScript: (cadqueryScript) => set({ cadqueryScript }),
+
+  setObjectInteractions: (objectInteractions) => {
+    const bools: Record<string, boolean> = {};
+    const nums: Record<string, number> = {};
+    for (const item of objectInteractions) {
+      if (item.type === "light") {
+        bools[item.id] = item.default_on ?? true;
+        nums[item.id] = 0.85;
+      } else if (item.type === "drive") {
+        bools[item.id] = false;
+        nums[item.id] = 0; // steer angle deg
+      } else if (item.type === "slide") {
+        bools[item.id] = false;
+      } else if (item.type === "rotate") {
+        bools[item.id] = false;
+        nums[item.id] = 0; // angle deg
+      }
+    }
+    set({
+      objectInteractions,
+      interactionBoolState: bools,
+      interactionNumState: nums,
+    });
+  },
+
+  toggleInteractionBool: (id) =>
+    set((state) => ({
+      interactionBoolState: {
+        ...state.interactionBoolState,
+        [id]: !state.interactionBoolState[id],
+      },
+    })),
+
+  setInteractionNum: (id, value) =>
+    set((state) => ({
+      interactionNumState: {
+        ...state.interactionNumState,
+        [id]: value,
+      },
+    })),
 
   undo: () =>
     set((state) => {
@@ -555,6 +605,9 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
     set({
       cadIr: null,
       cadqueryScript: null,
+      objectInteractions: [],
+      interactionBoolState: {},
+      interactionNumState: {},
       undoStack: [],
       redoStack: [],
       interpretation: null,
