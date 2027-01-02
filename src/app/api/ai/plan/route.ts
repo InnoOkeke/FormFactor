@@ -79,11 +79,22 @@ const PlanRequestSchema = z.discriminatedUnion("mode", [
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
-  const guard = await guardApiRequest(request, {
-    bucket: "ai:plan",
-    limit: 15,
-    windowMs: 60_000,
-  });
+  const guard = await guardApiRequest(
+    request,
+    {
+      bucket: "ai:plan",
+      limit: 15,
+      windowMs: 60_000,
+    },
+    {
+      allowGuest: true,
+      guestRateLimit: {
+        bucket: "guest:ai:plan",
+        limit: 10,
+        windowMs: 15 * 60_000,
+      },
+    }
+  );
   if (!guard.ok) return guard.response;
 
   try {

@@ -45,7 +45,24 @@ export interface GuardSuccess {
   ok: true;
   requestId: string;
   userId: string;
+  isGuest: boolean;
   headers: Record<string, string>;
+}
+
+export interface GuardOptions {
+  allowGuest?: boolean;
+  guestRateLimit?: RateLimitConfig;
+}
+
+function getClientIp(request: Request): string {
+  const xff = request.headers.get("x-forwarded-for");
+  if (xff) {
+    const first = xff.split(",")[0]?.trim();
+    if (first) return first.slice(0, 64);
+  }
+  const realIp = request.headers.get("x-real-ip")?.trim();
+  if (realIp) return realIp.slice(0, 64);
+  return "anonymous";
 }
 
 export interface GuardFailure {
@@ -63,7 +80,8 @@ export interface GuardFailure {
  */
 export async function guardApiRequest(
   request: Request,
-  rateLimit: RateLimitConfig
+  rateLimit: RateLimitConfig,
+  options?: GuardOptions
 ): Promise<GuardSuccess | GuardFailure> {
   const requestId =
     request.headers.get("x-request-id") || crypto.randomUUID();
@@ -74,7 +92,7 @@ export async function guardApiRequest(
     process.env.NODE_ENV !== "production" &&
     process.env.ALLOW_UNAUTHENTICATED_LOCAL_DEV === "true";
 
-  if (!authState.configured && !allowLocalDevBypass) {
+  if (!authState.configured && !allowLocalDevBypass && !options?.allowGuest) {
     logStructuredEvent("error", "auth.backend_unconfigured", {
       requestId,
       bucket: rateLimit.bucket,
@@ -93,7 +111,14 @@ export async function guardApiRequest(
     };
   }
 
-  const userId = authState.user?.id ?? (allowLocalDevBypass ? "local-dev" : null);
+  let userId = authState.user?.id ?? (allowLocalDevBypass ? "local-dev" : null);
+  let isGuest = false;
+
+  if (!userId && options?.allowGuest) {
+    userId = `guest:${getClientIp(request)}`;
+    isGuest = true;
+  }
+
   if (!userId) {
     logStructuredEvent("warn", "auth.unauthorized_api_call", {
       requestId,
@@ -109,13 +134,16 @@ export async function guardApiRequest(
     };
   }
 
-  const rl = checkRateLimit(userId, rateLimit);
+  const effectiveLimit =
+    isGuest && options?.guestRateLimit ? options.guestRateLimit : rateLimit;
+  const rl = checkRateLimit(userId, effectiveLimit);
   const headers = { ...baseHeaders, ...rateLimitHeaders(rl) };
   if (!rl.allowed) {
     logStructuredEvent("warn", "rate_limit.exceeded", {
       requestId,
       userId,
-      bucket: rateLimit.bucket,
+      isGuest,
+      bucket: effectiveLimit.bucket,
       retryAfterSeconds: rl.retryAfterSeconds,
     });
     return {
@@ -123,7 +151,9 @@ export async function guardApiRequest(
       requestId,
       response: NextResponse.json(
         {
-          error: `Rate limit exceeded. Retry in ${rl.retryAfterSeconds}s.`,
+          error: isGuest
+            ? `Guest playground limit reached. Sign in for higher limits or retry in ${rl.retryAfterSeconds}s.`
+            : `Rate limit exceeded. Retry in ${rl.retryAfterSeconds}s.`,
           requestId,
         },
         { status: 429, headers }
@@ -131,5 +161,5 @@ export async function guardApiRequest(
     };
   }
 
-  return { ok: true, requestId, userId, headers };
+  return { ok: true, requestId, userId, isGuest, headers };
 }

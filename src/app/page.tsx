@@ -70,13 +70,13 @@ export default function LandingPage() {
               href="/auth?mode=signin"
               className="px-3 py-1.5 text-xs font-medium border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
             >
-              Sign in
+              Sign in to save
             </Link>
             <Link
-              href="/auth?mode=signup"
+              href="/playground"
               className="px-3.5 py-1.5 text-xs font-semibold bg-[var(--accent-primary)] text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)] active:bg-[var(--accent-primary-active)] transition-colors"
             >
-              Start designing
+              Try Studio Free
             </Link>
           </div>
         </div>
@@ -87,39 +87,58 @@ export default function LandingPage() {
         <section className="border-b border-[var(--border-subtle)]">
           <div className="max-w-7xl mx-auto px-4 sm:px-6 py-14 lg:py-20 grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
             <div className="lg:col-span-6 space-y-6">
-              <div className="inline-flex items-center gap-2 px-2.5 py-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-xs font-tech tracking-wider text-[var(--text-secondary)]">
-                <span className="w-2 h-2 bg-[#FF7139]" aria-hidden="true" />
-                <span>AI PRODUCT ENGINEERING &amp; MANUFACTURING</span>
-              </div>
-
               <h1 className="font-heading text-4xl sm:text-5xl lg:text-[54px] font-extrabold tracking-tight leading-[1.06]">
                 Your ideas deserve to become real.
               </h1>
 
               <p className="text-base sm:text-lg text-[var(--text-secondary)] leading-relaxed max-w-xl">
-                Turn natural-language product ideas into real 3D designs, editable engineering
-                files and manufacturing-ready workflows.
+                Turn plain-language ideas into live interactive 3D models, editable CAD files,
+                and 3D-print-ready designs — no sign-up required to try.
               </p>
 
               <div className="flex flex-wrap items-center gap-3 pt-1">
                 <Link
-                  href="/auth?mode=signup"
+                  href="/playground"
                   className="inline-flex items-center gap-2 px-5 py-3 text-sm font-semibold bg-[var(--accent-primary)] text-[var(--text-on-accent)] hover:bg-[var(--accent-primary-hover)] active:bg-[var(--accent-primary-active)] transition-colors"
                 >
-                  <span>Start designing</span>
+                  <span>Try Studio Now (No Sign-Up)</span>
                   <ArrowRight className="w-4 h-4" aria-hidden="true" />
                 </Link>
-                <a
-                  href="#pipeline"
+                <Link
+                  href="/auth?mode=signin"
                   className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium border border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-primary)] hover:bg-[var(--bg-surface-hover)] transition-colors"
                 >
-                  Explore how it works
-                </a>
+                  Sign in for Cloud Projects
+                </Link>
+              </div>
+
+              <div className="pt-3 space-y-2">
+                <div className="text-[11px] font-tech text-[var(--text-muted)]">
+                  INSTANT 1-CLICK EXAMPLES:
+                </div>
+                <div className="flex flex-wrap gap-2 text-xs font-tech">
+                  {[
+                    { key: "tractor", label: "Farm Tractor" },
+                    { key: "car", label: "GT Sports Car" },
+                    { key: "bike", label: "Sport Bike" },
+                    { key: "lamp", label: "Desk Lamp" },
+                    { key: "drone", label: "Quad Drone" },
+                    { key: "planter", label: "Fluted Planter" },
+                  ].map((item) => (
+                    <Link
+                      key={item.key}
+                      href={`/playground?preset=${item.key}`}
+                      className="px-2.5 py-1 border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[#FF7139] hover:text-[#FF7139] transition-colors"
+                    >
+                      {item.label} →
+                    </Link>
+                  ))}
+                </div>
               </div>
 
               <div className="pt-4 border-t border-[var(--border-subtle)] flex flex-wrap gap-x-6 gap-y-2 text-xs font-tech text-[var(--text-muted)]">
                 <span>DESCRIBE IT.</span>
-                <span>DESIGN IT.</span>
+                <span>PLAY WITH IT.</span>
                 <span>VALIDATE IT.</span>
                 <span className="text-[var(--accent-primary)] font-semibold">MANUFACTURE IT.</span>
               </div>

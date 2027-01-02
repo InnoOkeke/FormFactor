@@ -152,11 +152,22 @@ async function invokeCadWorker(
 
 export async function POST(request: Request) {
   const startedAt = Date.now();
-  const guard = await guardApiRequest(request, {
-    bucket: "cad:generate",
-    limit: 10,
-    windowMs: 60_000,
-  });
+  const guard = await guardApiRequest(
+    request,
+    {
+      bucket: "cad:generate",
+      limit: 10,
+      windowMs: 60_000,
+    },
+    {
+      allowGuest: true,
+      guestRateLimit: {
+        bucket: "guest:cad:generate",
+        limit: 8,
+        windowMs: 15 * 60_000,
+      },
+    }
+  );
   if (!guard.ok) return guard.response;
 
   try {
@@ -226,6 +237,7 @@ export async function POST(request: Request) {
         if (parsed.data.cadqueryScript) {
           let workerResult: WorkerResponse;
           try {
+            const useInlineGuest = guard.isGuest || !process.env.BUCKET_NAME;
             workerResult = await invokeCadWorker(
               {
                 cadquery_script: parsed.data.cadqueryScript,
@@ -234,15 +246,15 @@ export async function POST(request: Request) {
                 manufacturing_process: parsed.data.manufacturingProcess ?? "fdm",
                 profile_code: parsed.data.profileCode ?? "fdm_large_300",
                 display_units: parsed.data.displayUnits ?? "mm",
-                owner_id: guard.userId,
-                design_id: parsed.data.designId ?? null,
+                owner_id: guard.isGuest ? null : guard.userId,
+                design_id: guard.isGuest ? null : (parsed.data.designId ?? null),
                 version_number: parsed.data.versionNumber,
                 stl_tolerance: parsed.data.stlTolerance,
                 include_dxf: parsed.data.includeDxf,
-                s3_bucket: process.env.BUCKET_NAME ?? null,
+                s3_bucket: guard.isGuest ? null : (process.env.BUCKET_NAME ?? null),
                 s3_region:
                   process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
-                inline_preview: !process.env.BUCKET_NAME,
+                inline_preview: useInlineGuest,
               },
               42_000
             );
@@ -329,18 +341,19 @@ export async function POST(request: Request) {
           }
 
           try {
+            const useInlineGuest = guard.isGuest || !process.env.BUCKET_NAME;
             workerResult = await invokeCadWorker(
               {
                 cad_ir: currentIr,
-                owner_id: guard.userId,
-                design_id: parsed.data.designId ?? null,
+                owner_id: guard.isGuest ? null : guard.userId,
+                design_id: guard.isGuest ? null : (parsed.data.designId ?? null),
                 version_number: parsed.data.versionNumber,
                 stl_tolerance: parsed.data.stlTolerance,
                 include_dxf: parsed.data.includeDxf,
-                s3_bucket: process.env.BUCKET_NAME ?? null,
+                s3_bucket: guard.isGuest ? null : (process.env.BUCKET_NAME ?? null),
                 s3_region:
                   process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
-                inline_preview: !process.env.BUCKET_NAME,
+                inline_preview: useInlineGuest,
               },
               Math.min(42_000, remainingMs - 1_000)
             );
