@@ -21,12 +21,13 @@ import boto3
 
 from cad_ir.schema import CadIrDocument
 from engine.builder import build_and_export
+from engine.sandbox import build_and_export_from_script
 from engine.validator import validate_build
 
 
 def process_cad_job(payload: dict[str, Any]) -> dict[str, Any]:
-    """Validate CAD IR, execute OpenCascade B-Rep build, run DFM validation, and upload/return artifacts."""
-    doc = CadIrDocument.model_validate(payload["cad_ir"])
+    """Validate CAD IR or AST-sandboxed CadQuery v3 script, build B-Rep solids, run DFM, and upload/return artifacts."""
+    cadquery_script: str | None = payload.get("cadquery_script")
     owner_id: str | None = payload.get("owner_id")
     design_id: str | None = payload.get("design_id")
     version_number: int = int(payload.get("version_number", 1))
@@ -37,12 +38,26 @@ def process_cad_job(payload: dict[str, Any]) -> dict[str, Any]:
     inline_preview: bool = bool(payload.get("inline_preview", False))
 
     with tempfile.TemporaryDirectory(prefix="formfactor_cad_") as tmp:
-        build_res = build_and_export(
-            doc=doc,
-            output_dir=Path(tmp),
-            stl_tolerance=stl_tolerance,
-            include_dxf=include_dxf,
-        )
+        if cadquery_script:
+            build_res = build_and_export_from_script(
+                source=cadquery_script,
+                output_dir=Path(tmp),
+                product_name=str(payload.get("product_name") or "FormFactor Assembly"),
+                category=str(payload.get("category") or "parametric_product"),
+                manufacturing_process=str(payload.get("manufacturing_process") or "fdm"),
+                profile_code=str(payload.get("profile_code") or "fdm_large_300"),
+                display_units=str(payload.get("display_units") or "mm"),
+                stl_tolerance=stl_tolerance,
+                include_dxf=include_dxf,
+            )
+        else:
+            doc = CadIrDocument.model_validate(payload["cad_ir"])
+            build_res = build_and_export(
+                doc=doc,
+                output_dir=Path(tmp),
+                stl_tolerance=stl_tolerance,
+                include_dxf=include_dxf,
+            )
         validation_report = validate_build(build_res)
 
         uploaded_files: list[dict[str, Any]] = []
@@ -98,6 +113,8 @@ def process_cad_job(payload: dict[str, Any]) -> dict[str, Any]:
 
         return {
             "ok": True,
+            "engine_mode": "cadquery_v3" if cadquery_script else "cad_ir",
+            "cad_ir": build_res.doc.model_dump(),
             "bounding_box_mm": {
                 "x": build_res.total_bbox_mm[0],
                 "y": build_res.total_bbox_mm[1],

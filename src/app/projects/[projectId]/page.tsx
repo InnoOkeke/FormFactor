@@ -43,6 +43,7 @@ export default function ProjectWorkspacePage() {
   const [includeDxf, setIncludeDxf] = useState(false);
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
+  const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
   const files = useWorkspaceStore((s) => s.files);
   const glbDataUrl = useWorkspaceStore((s) => s.glbDataUrl);
   const undoStack = useWorkspaceStore((s) => s.undoStack);
@@ -56,6 +57,7 @@ export default function ProjectWorkspacePage() {
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const saveVersionSnapshot = useWorkspaceStore((s) => s.saveVersionSnapshot);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
+  const setCadqueryScript = useWorkspaceStore((s) => s.setCadqueryScript);
   const resetWorkspace = useWorkspaceStore((s) => s.resetWorkspace);
 
   // Automatically resolve a short-lived presigned S3 URL for the OpenCascade GLB preview
@@ -219,19 +221,31 @@ export default function ProjectWorkspacePage() {
               estimated_volume_cm3: number | null;
               estimated_mass_g: number | null;
             };
-            if (newest.cad_ir) {
-              setCadIr(newest.cad_ir as Parameters<typeof setCadIr>[0], false);
+            if (newest.cad_ir && typeof newest.cad_ir === "object") {
+              const rawIr = newest.cad_ir as Record<string, unknown>;
+              if (
+                typeof rawIr.__cadquery_script === "string" &&
+                rawIr.__cadquery_script.trim()
+              ) {
+                setCadqueryScript(rawIr.__cadquery_script);
+              }
+              const { __cadquery_script: _stripped, ...cleanIr } = rawIr;
+              setCadIr(cleanIr as Parameters<typeof setCadIr>[0], false);
             }
             // Restore saved version snapshots & latest validation report for Definition of Done #16
             const restoredSnapshots = latestVersions
               .filter((v: Record<string, unknown>) => Boolean(v.cad_ir))
-              .map((v: Record<string, unknown>) => ({
-                versionNumber: Number(v.version_number),
-                savedAt: String(v.created_at),
-                summary: String(v.summary || `Revision v${v.version_number}`),
-                cadIr: v.cad_ir as Parameters<typeof setCadIr>[0],
-                validationReport: null,
-              }));
+              .map((v: Record<string, unknown>) => {
+                const rawSnapIr = v.cad_ir as Record<string, unknown>;
+                const { __cadquery_script: _s, ...cleanSnapIr } = rawSnapIr;
+                return {
+                  versionNumber: Number(v.version_number),
+                  savedAt: String(v.created_at),
+                  summary: String(v.summary || `Revision v${v.version_number}`),
+                  cadIr: cleanSnapIr as Parameters<typeof setCadIr>[0],
+                  validationReport: null,
+                };
+              });
 
             const [valRes, filesRes] = await Promise.all([
               backend
@@ -297,7 +311,7 @@ export default function ProjectWorkspacePage() {
     return () => {
       active = false;
     };
-  }, [projectId, resetWorkspace, router, setCadIr]);
+  }, [projectId, resetWorkspace, router, setCadIr, setCadqueryScript]);
 
   const ensureDesignAndConversation = useCallback(async () => {
     if (!isBackendConfigured() || !project) {
@@ -470,6 +484,10 @@ export default function ProjectWorkspacePage() {
         );
         const nextVersionNumber = Math.max(snap.versionNumber, highestDbVersion + 1);
 
+        const persistedCadIrPayload = state.cadqueryScript
+          ? { ...state.cadIr, __cadquery_script: state.cadqueryScript }
+          : state.cadIr;
+
         const { data: versionRow, error: vErr } = await backend
           .from("design_versions")
           .insert({
@@ -480,7 +498,7 @@ export default function ProjectWorkspacePage() {
             manufacturing_process: state.cadIr.manufacturing_process,
             profile_code: state.cadIr.profile_code,
             cad_ir_schema_version: state.cadIr.schema_version,
-            cad_ir: state.cadIr,
+            cad_ir: persistedCadIrPayload,
             bounding_box_mm: state.boundingBoxMm,
             estimated_volume_cm3: state.estimatedVolumeCm3,
             estimated_mass_g: state.estimatedMassG,
@@ -582,8 +600,273 @@ export default function ProjectWorkspacePage() {
   );
 
   const handleRunCadBuild = useCallback(
-    async (overrideIr?: unknown) => {
-      const targetIr = (overrideIr ?? useWorkspaceStore.getState().cadIr) as typeof cadIr;
+    async (overrideArg?: unknown) => {
+      const storeState = useWorkspaceStore.getState();
+
+      // Determine whether this build runs on Engine v3 (AST-sandboxed CadQuery script) or legacy CAD IR
+      const isExplicitV3Override =
+        Boolean(overrideArg) &&
+        typeof overrideArg === "object" &&
+        "cadqueryScript" in (overrideArg as Record<string, unknown>) &&
+        typeof (overrideArg as { cadqueryScript?: unknown }).cadqueryScript === "string";
+
+      const isExplicitLegacyIrOverride =
+        Boolean(overrideArg) &&
+        typeof overrideArg === "object" &&
+        "components" in (overrideArg as Record<string, unknown>) &&
+        !isExplicitV3Override;
+
+      const v3Override = isExplicitV3Override
+        ? (overrideArg as {
+            cadqueryScript: string;
+            productName?: string;
+            category?: string;
+            manufacturingProcess?: "fdm" | "sla" | "cnc" | "injection_moulding";
+            profileCode?: string;
+            displayUnits?: "mm" | "cm" | "in";
+          })
+        : null;
+
+      const activeV3Script = v3Override?.cadqueryScript ?? (!isExplicitLegacyIrOverride ? storeState.cadqueryScript : null);
+
+      if (activeV3Script) {
+        const productName =
+          v3Override?.productName ||
+          storeState.cadIr?.product_name ||
+          project?.name ||
+          "FormFactor Assembly";
+        const category =
+          v3Override?.category ||
+          storeState.cadIr?.category ||
+          "parametric_product";
+        const manufacturingProcess =
+          v3Override?.manufacturingProcess ||
+          storeState.cadIr?.manufacturing_process ||
+          project?.default_process ||
+          "fdm";
+        const profileCode =
+          v3Override?.profileCode ||
+          storeState.cadIr?.profile_code ||
+          (manufacturingProcess === "sla"
+            ? "sla_desktop_145"
+            : manufacturingProcess === "cnc"
+              ? "cnc_3axis_framework"
+              : "fdm_large_300");
+        const displayUnits =
+          v3Override?.displayUnits ||
+          storeState.cadIr?.display_units ||
+          project?.default_units ||
+          "mm";
+
+        setJobStatus("generating", null);
+
+        let persistedJobId: string | null = null;
+        let resolvedDesignId = designId;
+        if (isBackendConfigured() && project) {
+          try {
+            const ids = await ensureDesignAndConversation();
+            resolvedDesignId = ids.designId;
+            if (resolvedDesignId) {
+              const backend = getBackendClient();
+              const { data: jobRow } = await backend
+                .from("cad_jobs")
+                .insert({
+                  design_id: resolvedDesignId,
+                  job_type: "generate",
+                  status: "generating",
+                  started_at: new Date().toISOString(),
+                  input_payload: {
+                    engine_mode: "cadquery_v3",
+                    product_name: productName,
+                    script_chars: activeV3Script.length,
+                    stl_tolerance: stlTolerance,
+                    include_dxf: includeDxf,
+                  },
+                })
+                .select("id")
+                .single();
+              persistedJobId = (jobRow as { id: string } | null)?.id ?? null;
+            }
+          } catch {
+            // Proceed with CAD build even if job telemetry insert fails
+          }
+        }
+
+        try {
+          let currentScript = activeV3Script;
+          const maxCorrectionPasses = 2;
+          const correctionHistory: Array<{ attempt: number; reason: string; modelId: string }> = [];
+          let finalData: Record<string, unknown> | null = null;
+          let lastValidData: Record<string, unknown> | null = null;
+          let lastValidScript: string | null = null;
+
+          for (let attempt = 0; attempt <= maxCorrectionPasses; attempt++) {
+            setJobStatus(attempt === 0 ? "generating" : "validating", null);
+
+            const res = await postStreamingJson("/api/cad/generate", {
+              cadqueryScript: currentScript,
+              productName,
+              category,
+              manufacturingProcess,
+              profileCode,
+              displayUnits,
+              designId: resolvedDesignId ?? undefined,
+              versionNumber: activeVersionNumber,
+              stlTolerance,
+              includeDxf,
+              enableAutoCorrection: false,
+              maxCorrectionAttempts: 0,
+            });
+            const data = res.data;
+
+            if (res.ok && data.cadIr) {
+              lastValidData = data;
+              lastValidScript = currentScript;
+            }
+
+            const validationReport = (data.validationReport ?? null) as ReturnType<
+              typeof useWorkspaceStore.getState
+            >["validationReport"];
+            const needsRepair =
+              !res.ok ||
+              (validationReport && validationReport.overall_status === "failed");
+
+            if (!needsRepair) {
+              finalData = data;
+              break;
+            }
+
+            const errMessage =
+              typeof data.error === "string"
+                ? data.error
+                : validationReport?.summary || `CAD v3 build failed (HTTP ${res.status})`;
+
+            if (
+              res.status === 401 ||
+              res.status === 429 ||
+              res.status === 503 ||
+              attempt === maxCorrectionPasses
+            ) {
+              if (lastValidData) {
+                finalData = lastValidData;
+                currentScript = lastValidScript ?? currentScript;
+                break;
+              }
+              throw new Error(errMessage);
+            }
+
+            setJobStatus("correcting", null);
+            addMessage({
+              role: "assistant",
+              content: `Engine v3 geometry/DFM check flagged an issue (${errMessage.slice(0, 140)}). Auto-repairing parametric CadQuery script (attempt ${attempt + 1}/${maxCorrectionPasses})…`,
+            });
+
+            const repairRes = await postStreamingJson("/api/ai/plan", {
+              mode: "correct_v3",
+              currentScript,
+              productName,
+              category,
+              validationReport,
+              cadEngineError: !res.ok ? errMessage : null,
+              builtComponents: Array.isArray(data.components)
+                ? data.components
+                : useWorkspaceStore.getState().builtComponents,
+              attemptNumber: attempt + 1,
+            });
+            const repairData = repairRes.data;
+            if (!repairRes.ok || typeof repairData.cadqueryScript !== "string") {
+              if (lastValidData) {
+                finalData = lastValidData;
+                currentScript = lastValidScript ?? currentScript;
+                break;
+              }
+              throw new Error(
+                typeof repairData.error === "string" ? repairData.error : errMessage
+              );
+            }
+
+            currentScript = repairData.cadqueryScript;
+            setCadqueryScript(currentScript);
+            correctionHistory.push({
+              attempt: attempt + 1,
+              reason: errMessage,
+              modelId: String(repairData.modelId ?? "ai"),
+            });
+          }
+
+          if (!finalData || !finalData.cadIr) {
+            throw new Error("Engine v3 CAD build did not return geometry output.");
+          }
+
+          const builtFiles =
+            (finalData.files as ReturnType<typeof useWorkspaceStore.getState>["files"]) ?? [];
+          const finalReport =
+            (finalData.validationReport as ReturnType<
+              typeof useWorkspaceStore.getState
+            >["validationReport"]) ?? null;
+          const builtIr = finalData.cadIr as NonNullable<typeof cadIr>;
+
+          setBuildOutput({
+            cadIr: builtIr,
+            cadqueryScript: currentScript,
+            boundingBoxMm:
+              (finalData.boundingBoxMm as { x: number; y: number; z: number } | null) ?? null,
+            estimatedVolumeCm3: (finalData.estimatedVolumeCm3 as number | null) ?? null,
+            estimatedMassG: (finalData.estimatedMassG as number | null) ?? null,
+            stepRoundtripVerified: Boolean(finalData.stepRoundtripVerified),
+            builtComponents:
+              (finalData.components as ReturnType<
+                typeof useWorkspaceStore.getState
+              >["builtComponents"]) ?? [],
+            validationReport: finalReport,
+            files: builtFiles,
+            correctionHistory,
+          });
+
+          if (persistedJobId && isBackendConfigured()) {
+            const backend = getBackendClient();
+            await backend
+              .from("cad_jobs")
+              .update({
+                status: "completed",
+                completed_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+                result_summary: {
+                  engine_mode: "cadquery_v3",
+                  step_roundtrip_verified: Boolean(finalData.stepRoundtripVerified),
+                  overall_validation: finalReport?.overall_status ?? null,
+                  file_count: builtFiles.length,
+                  correction_attempts: correctionHistory.length,
+                },
+              })
+              .eq("id", persistedJobId);
+          }
+
+          const doneMsg = `FormFactor Engine v3 OpenCascade build completed (${builtFiles.length} export artifacts${correctionHistory.length ? `, ${correctionHistory.length} auto-repair pass${correctionHistory.length > 1 ? "es" : ""}` : ""}). Validation: ${finalReport?.summary ?? "completed"}.`;
+          addMessage({ role: "assistant", content: doneMsg });
+          void handlePersistMessage({ role: "assistant", content: doneMsg });
+          void persistVersionToPostgres(`Built ${builtIr.product_name}`);
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "CAD worker error.";
+          setJobStatus("failed", msg);
+          addMessage({ role: "system", content: msg });
+          if (persistedJobId && isBackendConfigured()) {
+            const backend = getBackendClient();
+            await backend
+              .from("cad_jobs")
+              .update({
+                status: "failed",
+                error_message: msg,
+                completed_at: new Date().toISOString(),
+                updated_at: new Date().toISOString(),
+              })
+              .eq("id", persistedJobId);
+          }
+        }
+        return;
+      }
+
+      const targetIr = (overrideArg ?? storeState.cadIr) as typeof cadIr;
       if (!targetIr) return;
 
       setJobStatus("generating", null);
@@ -777,6 +1060,7 @@ export default function ProjectWorkspacePage() {
       persistVersionToPostgres,
       project,
       setBuildOutput,
+      setCadqueryScript,
       setJobStatus,
       stlTolerance,
     ]
@@ -842,6 +1126,11 @@ export default function ProjectWorkspacePage() {
           {cadIr && (
             <span className="hidden sm:inline px-1.5 py-0.5 text-[10px] font-tech border border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-muted)]">
               v{activeVersionNumber}
+            </span>
+          )}
+          {cadqueryScript && (
+            <span className="hidden md:inline px-1.5 py-0.5 text-[10px] font-tech border border-[#FF7139] bg-[var(--bg-canvas)] text-[#FF7139]">
+              ENGINE v3
             </span>
           )}
         </div>

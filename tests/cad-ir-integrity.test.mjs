@@ -75,16 +75,21 @@ test("Seed migration explicitly marks CNC and Injection Moulding as not validate
   assert.match(seedSql, /'injection_moulding_framework'[\s\S]*?false,/);
 });
 
-test("CAD worker never uses eval() or exec() on AI-generated payloads", () => {
-  const files = [
+test("CAD worker never uses unvalidated eval() or exec() and AST sandbox enforces strict allowlist", () => {
+  const nonSandboxFiles = [
     "cad-worker/cad_ir/schema.py",
     "cad-worker/engine/codegen.py",
     "cad-worker/engine/builder.py",
+    "cad-worker/engine/ff_parts.py",
     "cad-worker/engine/validator.py",
     "cad-worker/handler.py",
   ];
-  for (const rel of files) {
+  for (const rel of nonSandboxFiles) {
     const content = readFileSync(resolve(root, rel), "utf-8");
     assert.doesNotMatch(content, /\b(eval|exec)\s*\(/, `Disallowed eval/exec in ${rel}`);
   }
+  const sandboxSrc = readFileSync(resolve(root, "cad-worker/engine/sandbox.py"), "utf-8");
+  assert.match(sandboxSrc, /def validate_cadquery_ast\(/);
+  assert.match(sandboxSrc, /ALLOWED_IMPORTS\s*=\s*\{"cadquery",\s*"math",\s*"ff_parts"\}/);
+  assert.match(sandboxSrc, /FORBIDDEN_CALL_NAMES/);
 });

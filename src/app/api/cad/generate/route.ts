@@ -19,19 +19,33 @@ import { respondJsonOrNdjson } from "@/lib/streaming-json";
 const OVERALL_REQUEST_BUDGET_MS = 48_000;
 const MIN_RETRY_HEADROOM_MS = 14_000;
 
-const GenerateCadRequestSchema = z.object({
-  cadIr: CadIrDocumentSchema,
-  designId: z.string().uuid().optional(),
-  cadJobId: z.string().uuid().optional(),
-  versionNumber: z.number().int().positive().default(1),
-  stlTolerance: z.number().positive().min(0.005).max(1.0).default(0.05),
-  includeDxf: z.boolean().default(false),
-  enableAutoCorrection: z.boolean().default(true),
-  maxCorrectionAttempts: z.number().int().min(0).max(2).default(2),
-});
+const GenerateCadRequestSchema = z
+  .object({
+    cadIr: CadIrDocumentSchema.optional(),
+    cadqueryScript: z.string().min(40).max(40000).optional(),
+    productName: z.string().min(1).max(140).optional(),
+    category: z.string().min(1).max(80).optional(),
+    manufacturingProcess: z
+      .enum(["fdm", "sla", "cnc", "injection_moulding"])
+      .optional(),
+    profileCode: z.string().optional(),
+    displayUnits: z.enum(["mm", "cm", "in"]).optional(),
+    designId: z.string().uuid().optional(),
+    cadJobId: z.string().uuid().optional(),
+    versionNumber: z.number().int().positive().default(1),
+    stlTolerance: z.number().positive().min(0.005).max(1.0).default(0.05),
+    includeDxf: z.boolean().default(false),
+    enableAutoCorrection: z.boolean().default(true),
+    maxCorrectionAttempts: z.number().int().min(0).max(2).default(2),
+  })
+  .refine((d) => Boolean(d.cadIr || d.cadqueryScript), {
+    message: "Either cadIr or cadqueryScript must be provided.",
+  });
 
 interface WorkerResponse {
   ok: boolean;
+  engine_mode?: string;
+  cad_ir?: CadIrDocument;
   error?: string;
   bounding_box_mm?: { x: number; y: number; z: number };
   estimated_volume_cm3?: number;
@@ -208,7 +222,93 @@ export async function POST(request: Request) {
 
     return respondJsonOrNdjson(request, guard.headers, async () => {
       try {
-        let currentIr: CadIrDocument = parsed.data.cadIr;
+        // Engine v3: AST-sandboxed CadQuery script execution path
+        if (parsed.data.cadqueryScript) {
+          let workerResult: WorkerResponse;
+          try {
+            workerResult = await invokeCadWorker(
+              {
+                cadquery_script: parsed.data.cadqueryScript,
+                product_name: parsed.data.productName ?? "FormFactor Assembly",
+                category: parsed.data.category ?? "parametric_product",
+                manufacturing_process: parsed.data.manufacturingProcess ?? "fdm",
+                profile_code: parsed.data.profileCode ?? "fdm_large_300",
+                display_units: parsed.data.displayUnits ?? "mm",
+                owner_id: guard.userId,
+                design_id: parsed.data.designId ?? null,
+                version_number: parsed.data.versionNumber,
+                stl_tolerance: parsed.data.stlTolerance,
+                include_dxf: parsed.data.includeDxf,
+                s3_bucket: process.env.BUCKET_NAME ?? null,
+                s3_region:
+                  process.env.BUCKET_REGION || process.env.AWS_REGION || "eu-north-1",
+                inline_preview: !process.env.BUCKET_NAME,
+              },
+              42_000
+            );
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            if (msg.startsWith("CAD_WORKER_UNCONFIGURED")) {
+              return {
+                status: 503,
+                body: {
+                  error: msg,
+                  code: "CAD_WORKER_UNCONFIGURED",
+                  requestId: guard.requestId,
+                },
+              };
+            }
+            throw err;
+          }
+
+          if (!workerResult.ok) {
+            logStructuredEvent("warn", "cad.generate.failed_geometry", {
+              requestId: guard.requestId,
+              userId: guard.userId,
+              engineMode: "cadquery_v3",
+              durationMs: Date.now() - startedAt,
+              error: workerResult.error || "unknown",
+            });
+            return {
+              status: 422,
+              body: {
+                error: workerResult.error || "CAD v3 script construction failed.",
+                cadqueryScript: parsed.data.cadqueryScript,
+                requestId: guard.requestId,
+              },
+            };
+          }
+
+          logStructuredEvent("info", "cad.generate.succeeded", {
+            requestId: guard.requestId,
+            userId: guard.userId,
+            engineMode: "cadquery_v3",
+            durationMs: Date.now() - startedAt,
+            files: workerResult.files?.length ?? 0,
+            stepVerified: Boolean(workerResult.step_roundtrip_verified),
+          });
+
+          return {
+            status: 200,
+            body: {
+              engineMode: "cadquery_v3",
+              cadqueryScript: parsed.data.cadqueryScript,
+              cadIr: workerResult.cad_ir ?? parsed.data.cadIr ?? null,
+              boundingBoxMm: workerResult.bounding_box_mm,
+              estimatedVolumeCm3: workerResult.estimated_volume_cm3,
+              estimatedMassG: workerResult.estimated_mass_g,
+              stepRoundtripVerified: workerResult.step_roundtrip_verified,
+              components: workerResult.components ?? [],
+              validationReport: workerResult.validation_report ?? null,
+              files: workerResult.files ?? [],
+              correctionHistory: [],
+              budgetTruncated: false,
+              requestId: guard.requestId,
+            },
+          };
+        }
+
+        let currentIr: CadIrDocument = parsed.data.cadIr!;
         const maxRetries = parsed.data.enableAutoCorrection
           ? parsed.data.maxCorrectionAttempts
           : 0;

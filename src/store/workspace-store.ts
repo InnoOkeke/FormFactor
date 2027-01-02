@@ -57,6 +57,7 @@ export interface SavedVersionSnapshot {
 interface WorkspaceState {
   // Core Engineering State
   cadIr: CadIrDocument | null;
+  cadqueryScript: string | null;
   undoStack: CadIrDocument[];
   redoStack: CadIrDocument[];
   interpretation: ProductInterpretation | null;
@@ -103,6 +104,7 @@ interface WorkspaceState {
   addMessage: (msg: Omit<ChatMessage, "id" | "timestamp">) => void;
 
   setCadIr: (doc: CadIrDocument, pushUndo?: boolean) => void;
+  setCadqueryScript: (script: string | null) => void;
   undo: () => void;
   redo: () => void;
 
@@ -110,6 +112,7 @@ interface WorkspaceState {
   setGlbDataUrl: (url: string | null) => void;
   setBuildOutput: (output: {
     cadIr: CadIrDocument;
+    cadqueryScript?: string | null;
     boundingBoxMm: { x: number; y: number; z: number } | null;
     estimatedVolumeCm3: number | null;
     estimatedMassG: number | null;
@@ -160,6 +163,7 @@ function cloneIr(doc: CadIrDocument): CadIrDocument {
 
 export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   cadIr: null,
+  cadqueryScript: null,
   undoStack: [],
   redoStack: [],
   interpretation: null,
@@ -241,6 +245,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
       stepRoundtripVerified: false,
     })),
 
+  setCadqueryScript: (cadqueryScript) => set({ cadqueryScript }),
+
   undo: () =>
     set((state) => {
       if (state.undoStack.length === 0 || !state.cadIr) return state;
@@ -282,6 +288,8 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
 
     set((state) => ({
       cadIr: cloneIr(output.cadIr),
+      cadqueryScript:
+        output.cadqueryScript !== undefined ? output.cadqueryScript : state.cadqueryScript,
       boundingBoxMm: output.boundingBoxMm,
       estimatedVolumeCm3: output.estimatedVolumeCm3,
       estimatedMassG: output.estimatedMassG,
@@ -427,6 +435,7 @@ export const useWorkspaceStore = create<WorkspaceState>((set, get) => ({
   resetWorkspace: () =>
     set({
       cadIr: null,
+      cadqueryScript: null,
       undoStack: [],
       redoStack: [],
       interpretation: null,

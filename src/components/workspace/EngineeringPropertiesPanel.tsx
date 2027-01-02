@@ -57,6 +57,7 @@ export function EngineeringPropertiesPanel({
   const [exportScope, setExportScope] = useState<"assembly" | "selected">("assembly");
 
   const cadIr = useWorkspaceStore((s) => s.cadIr);
+  const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
   const selectedKey = useWorkspaceStore((s) => s.selectedComponentKey);
   const isolatedKey = useWorkspaceStore((s) => s.isolatedComponentKey);
   const builtComponents = useWorkspaceStore((s) => s.builtComponents);
@@ -753,21 +754,24 @@ export function EngineeringPropertiesPanel({
         {/* ============================================================== */}
         {tab === "source" && (
           <div className="space-y-3">
-            {!cadIr ? (
+            {!cadIr && !cadqueryScript ? (
               <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-4 text-xs text-[var(--text-muted)]">
-                Generate a CAD IR plan to inspect and download the live editable CadQuery Python (.py) source.
+                Generate a design to inspect and download the live editable CadQuery Python (.py) source.
               </div>
             ) : (
               <>
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-[10px] font-tech text-[#FF7139] font-semibold">
-                    CADQUERY SOURCE // IR v{cadIr.schema_version}
+                    {cadqueryScript
+                      ? "ENGINE v3 // PARAMETRIC CADQUERY"
+                      : `CADQUERY SOURCE // IR v${cadIr?.schema_version ?? "1.0.0"}`}
                   </span>
                   <div className="flex items-center gap-1.5">
                     <button
                       type="button"
                       onClick={() => {
-                        navigator.clipboard?.writeText(compileCadIrToCadQueryPy(cadIr));
+                        const pySource = cadqueryScript ?? (cadIr ? compileCadIrToCadQueryPy(cadIr) : "");
+                        navigator.clipboard?.writeText(pySource);
                         setCopiedSource(true);
                         setTimeout(() => setCopiedSource(false), 1500);
                       }}
@@ -783,9 +787,9 @@ export function EngineeringPropertiesPanel({
                     <button
                       type="button"
                       onClick={() => {
-                        const py = compileCadIrToCadQueryPy(cadIr);
+                        const py = cadqueryScript ?? (cadIr ? compileCadIrToCadQueryPy(cadIr) : "");
                         const slug =
-                          cadIr.product_name
+                          (cadIr?.product_name || "formfactor_model")
                             .toLowerCase()
                             .replace(/[^a-z0-9]+/g, "_")
                             .replace(/^_|_$/g, "") || "formfactor_model";
@@ -805,7 +809,7 @@ export function EngineeringPropertiesPanel({
                   </div>
                 </div>
                 <pre className="p-3 border border-[var(--border-subtle)] bg-[#171A1F] text-[#F5F4F0] text-[11px] font-tech overflow-x-auto leading-relaxed max-h-[520px] overflow-y-auto">
-                  {compileCadIrToCadQueryPy(cadIr)}
+                  {cadqueryScript ?? (cadIr ? compileCadIrToCadQueryPy(cadIr) : "")}
                 </pre>
               </>
             )}

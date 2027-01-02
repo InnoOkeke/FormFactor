@@ -39,19 +39,19 @@ interface AiAssistantPanelProps {
 
 const STAGE1_PRESETS = [
   {
+    label: "GT Sports Car",
+    prompt:
+      "1:24 scale mid-engine GT sports coupe (195 mm long x 86 mm wide x 54 mm tall) with sculpted aerodynamic red body, recessed wheel arches, 4 five-spoke alloy wheels with rubber tires, carbon front splitter, twin-pylon GT rear wing, rear diffuser, and transparent tinted acrylic canopy revealing twin bucket seats, center console, dashboard, and 3-spoke steering wheel.",
+  },
+  {
     label: "Desk Lamp",
     prompt:
-      "I want to create a modern adjustable desk lamp with a circular aluminium base (130 mm diameter), a two-joint adjustable arm, an LED head, and a USB-C charging port cutout. Total height around 320 mm.",
+      "Modern Dieter Rams architectural desk lamp with circular brushed aluminium base (130 mm diameter), anodized orange knurled dimmer knob, smooth 3D swept tubular arm, chamfered LED lamp head, and USB-C charging port cutout. Total height around 240 mm.",
   },
   {
     label: "RPi 5 Case",
     prompt:
-      "Compact ventilated Raspberry Pi 5 desktop enclosure, 95 mm x 68 mm x 32 mm, snap-fit detachable top lid, USB-C and micro-HDMI cutouts, 2.4 mm PETG walls for FDM printing.",
-  },
-  {
-    label: "Phone Stand",
-    prompt:
-      "Weighted angled desktop smartphone stand, 85 mm wide x 95 mm deep x 115 mm tall, 65-degree viewing angle, bottom charging cable pass-through slot, 3 mm PLA walls.",
+      "Compact ventilated Raspberry Pi 5 desktop enclosure, 95 mm x 68 mm x 32 mm, interlocking detachable top lid, M3 screw bosses, cooling vent grille, USB-C cutout, 2.4 mm PETG walls for FDM printing.",
   },
 ];
 
@@ -73,6 +73,7 @@ export function AiAssistantPanel({
   onResetChat,
 }: AiAssistantPanelProps) {
   const cadIr = useWorkspaceStore((s) => s.cadIr);
+  const cadqueryScript = useWorkspaceStore((s) => s.cadqueryScript);
   const interpretation = useWorkspaceStore((s) => s.interpretation);
   const approvedAssumptions = useWorkspaceStore((s) => s.approvedAssumptions);
   const clarificationAnswers = useWorkspaceStore((s) => s.clarificationAnswers);
@@ -88,6 +89,7 @@ export function AiAssistantPanel({
   const selectComponent = useWorkspaceStore((s) => s.selectComponent);
   const addMessage = useWorkspaceStore((s) => s.addMessage);
   const setCadIr = useWorkspaceStore((s) => s.setCadIr);
+  const setCadqueryScript = useWorkspaceStore((s) => s.setCadqueryScript);
   const setJobStatus = useWorkspaceStore((s) => s.setJobStatus);
 
   const draftStorageKey = projectId ? `formfactor:draft:${projectId}` : null;
@@ -226,14 +228,65 @@ export function AiAssistantPanel({
     if (!text || isBusy) return;
 
     const userContent =
-      cadIr && selectedComponentKey
+      (cadIr || cadqueryScript) && selectedComponentKey
         ? `[Component: ${selectedComponentKey}] ${text}`
         : text;
     addMessage({ role: "user", content: userContent });
     void onPersistMessage?.({ role: "user", content: userContent });
     setPromptInput("");
 
-    // If a CAD IR already exists, treat conversational input as component/assembly modification!
+    // Engine v3 conversational modification path when a parametric CadQuery script is active
+    if (cadqueryScript) {
+      setJobStatus("planning", null);
+      try {
+        const selectedProfile = MANUFACTURING_PROFILES.find((p) => p.code === profileCode);
+        const productName = cadIr?.product_name || projectName || "FormFactor Assembly";
+        const category = cadIr?.category || "parametric_product";
+        const res = await postStreamingJson("/api/ai/plan", {
+          mode: "modify_v3",
+          currentScript: cadqueryScript,
+          productName,
+          category,
+          instruction: text,
+          selectedComponentKey,
+          builtComponents: useWorkspaceStore.getState().builtComponents,
+        });
+        const data = res.data;
+        if (!res.ok || typeof data.cadqueryScript !== "string") {
+          throw new Error(String(data.error || `Modification failed (HTTP ${res.status})`));
+        }
+        const nextScript = data.cadqueryScript;
+        const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
+        setCadqueryScript(nextScript);
+        const editMsg = `Updated FormFactor Engine v3 parametric CadQuery script (${typeof data.summary === "string" ? data.summary : "applied engineering changes"}). Rebuilding B-Rep solids & DFM validation…`;
+        addMessage({
+          role: "assistant",
+          modelId: nextModelId,
+          content: editMsg,
+        });
+        void onPersistMessage?.({
+          role: "assistant",
+          modelId: nextModelId,
+          content: editMsg,
+        });
+        await onRunCadBuild({
+          cadqueryScript: nextScript,
+          productName: typeof data.productName === "string" ? data.productName : productName,
+          category: typeof data.category === "string" ? data.category : category,
+          manufacturingProcess:
+            cadIr?.manufacturing_process ?? selectedProfile?.process ?? projectProcess,
+          profileCode: cadIr?.profile_code ?? profileCode,
+          displayUnits: cadIr?.display_units ?? units,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to modify CAD design.";
+        setJobStatus("failed", msg);
+        addMessage({ role: "system", content: `Error: ${msg}` });
+      }
+      return;
+    }
+
+    // Legacy CAD IR conversational modification fallback (for older projects without v3 scripts)
     if (cadIr) {
       setJobStatus("planning", null);
       try {
@@ -337,22 +390,28 @@ export function AiAssistantPanel({
     if (!interpretation || isBusy) return;
     setJobStatus("planning", null);
     try {
+      const selectedProfile = MANUFACTURING_PROFILES.find((p) => p.code === profileCode);
       const res = await postStreamingJson("/api/ai/plan", {
-        mode: "generate",
+        mode: "generate_v3",
         specification: interpretation,
         approvedAssumptions,
         userAnswers: clarificationAnswers,
         profileCode,
       });
       const data = res.data;
-      if (!res.ok) {
+      if (!res.ok || typeof data.cadqueryScript !== "string") {
         throw new Error(String(data.error || `CAD planning failed (HTTP ${res.status})`));
       }
-      const nextIr = data.cadIr as NonNullable<typeof cadIr>;
+      const nextScript = data.cadqueryScript;
+      const nextProductName =
+        typeof data.productName === "string"
+          ? data.productName
+          : projectName || "FormFactor Assembly";
+      const nextCategory =
+        typeof data.category === "string" ? data.category : interpretation.category;
       const nextModelId = typeof data.modelId === "string" ? data.modelId : null;
-      setCadIr(nextIr, true);
-      void onSaveCadIrDraft?.(`Initial CAD IR: ${nextIr.product_name}`);
-      const planMsg = `Compiled validated CAD IR v${nextIr.schema_version} with ${nextIr.components.length} editable component(s). Now dispatching to the OpenCascade CAD engine…`;
+      setCadqueryScript(nextScript);
+      const planMsg = `Authored FormFactor Engine v3 parametric CadQuery assembly for ${nextProductName}. Executing inside AST-verified OpenCascade B-Rep sandbox…`;
       addMessage({
         role: "assistant",
         modelId: nextModelId,
@@ -363,7 +422,14 @@ export function AiAssistantPanel({
         modelId: nextModelId,
         content: planMsg,
       });
-      await onRunCadBuild(nextIr);
+      await onRunCadBuild({
+        cadqueryScript: nextScript,
+        productName: nextProductName,
+        category: nextCategory,
+        manufacturingProcess: selectedProfile?.process ?? projectProcess,
+        profileCode,
+        displayUnits: units,
+      });
     } catch (err) {
       const msg = err instanceof Error ? err.message : "Failed to generate CAD plan.";
       setJobStatus("failed", msg);
@@ -752,12 +818,14 @@ export function AiAssistantPanel({
           </div>
         )}
 
-        {/* Quick Rebuild B-Rep Action when CAD IR exists */}
-        {cadIr && (
+        {/* Quick Rebuild B-Rep Action when CAD IR or Engine v3 script exists */}
+        {(cadIr || cadqueryScript) && (
           <div className="border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-3 space-y-2">
             <div className="flex items-center justify-between text-[11px] font-tech">
               <span className="text-[var(--text-secondary)]">
-                ACTIVE IR: {cadIr.components.length} PART(S)
+                {cadqueryScript
+                  ? `ENGINE v3 // ${cadIr ? `${cadIr.components.length} PART(S)` : "CADQUERY SCRIPT"}`
+                  : `ACTIVE IR: ${cadIr?.components.length ?? 0} PART(S)`}
               </span>
               {selectedComponentKey && (
                 <span className="text-[#FF7139]">TARGET: {selectedComponentKey}</span>
